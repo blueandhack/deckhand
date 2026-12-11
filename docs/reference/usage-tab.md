@@ -627,3 +627,100 @@ TRIO column - it needs one account reporting Codex AND Antigravity; `MULTITEST` 
 but its synthetic Mac needs a free link slot and two real Macs held both - and anything on
 board 1, which was not cabled. 18 source faults in `usage-geom-check.mjs --selftest`, 7 of them
 new for these rules, are caught.
+
+#### The statusLine cache: idle sessions were overwriting it with the past (2026-12-11)
+
+**Symptom, reported as "usage is wrong with two accounts logged in":** `host.log`'s tick line
+flipped `5h=6%` -> `71%` -> `73%` -> `6%` -> `74%` and `7d=` 28/37/16/10% inside one minute, all
+`src=cache`. **It was not the second account.** This Mac runs ten sessions on the default account
+and one on `CLAUDE_CONFIG_DIR=~/.claude-personal`, and that one has no deckhand statusLine, so it
+never wrote the file. Every flipping reading carried the SAME `resets_at` (5h in 82m, week in
+8692m): one window per quota, sampled at different moments. **[CORRECTED the same day: a shared
+`resets_at` does NOT prove one account.** The personal account's own OAuth reading, fetched minutes
+later, reset at exactly the same two instants (2026-12-11 22:30Z and 2026-12-17 22:00Z) - the
+windows are hour-aligned and two accounts can share them to the second. What rules the personal
+dir out is that it has no deckhand statusLine. The stale-session explanation stands; the "same reset,
+so same account" argument does not.]** **[CORRECTED AGAIN, after the 0.1.10 install: the personal dir
+IS the same account.** Its `.claude.json` and its Keychain item carry the same `accountUuid` and
+`organizationUuid` as the default's (compared as hashes: `5c5c4f8a` / `3c65db3e` in all four places),
+and the installed host logged `Claude accounts: also polling personal (~/.claude-personal,
+same-as-main)`. So the "91%/40%" below is the SAME quota read 11 minutes after OAuth's 72%, during heavy
+use (the menu showed 94% a minute later) - never evidence of a second quota.]** Each session's `rate_limits` is its
+LAST API response's, an idle session re-renders its status line with it for hours, and the script
+wrote whatever it was handed - and bumped `written_at`, so `readUsage()`'s newer-source rule kept
+choosing the cache over a fresh OAuth poll that said 72%/38%.
+
+**Fix (`claude-hooks/deckhand-statusline.mjs`, `mergeWindow()`):** within one window usage only
+rises, so a reading is accepted only for a LATER window or the same window at a HIGHER percentage
+(`resets_at` within `SAME_WINDOW_SLACK_SEC` = 300 s is one window). An equal reading is not news and
+does not refresh `written_at`, so ten idle sessions cannot keep the cache "newer" than an OAuth poll
+that has seen the quota rise. A rejection is logged to `deckhand-statusline-debug.log` with the
+session id. The temp file is now per-pid: ten writers at ~1/s were sharing one `.tmp` name.
+
+**One cache per `CLAUDE_CONFIG_DIR`.** A non-default config dir writes
+`~/.claude/deckhand-rate-limits-<8 hex>.json`, the suffix being the one Claude Code puts on that
+dir's Keychain item (`Claude Code-credentials-<sha256(abs path)[:8]>`, verified against this Mac's
+Keychain for `~/.claude-personal` -> `c681a991`). Without it a second account's statusLine would
+have fed the monotonic rule two quotas and shown their max. The host reads those files for the
+menu-bar app (see "Other Claude accounts on one Mac", below), but **a second account on one Mac is
+still not shown on the device** - the device's account model is one account per LINK
+(`usageAcct[MAX_LINKS]`, `usage.ino`), so that needs a wire and firmware change, not only a host one.
+
+Bound by `node claude-hooks/statusline-check.mjs` (runs the real script with a scratch `HOME`;
+replays the measured sequence, which now settles at 74%/37%; `--selftest` disables the guard and
+must fail).
+
+**Measured live, 2026-12-11, fix copied to `~/.claude/` at 21:11:30Z:** from 21:12 every tick line
+rose monotonically (`5h=78%` -> 79 -> 80 -> 81, `7d=38/39%`) where the minute before it had held
+six distinct pairs; 126 stale readings were rejected in the first two minutes, from 11 sessions.
+
+**And one of them WAS another account.** Session `cf243cc9` reported a week resetting 2026-12-15
+05:00 while OAuth and every other session said 2026-12-17 22:00 - a different FUTURE reset, which a
+stale reading of one account cannot produce. Most likely a session started before a `/login`
+switch, still on the old token. The statusLine guard rejects it only because its window resets
+EARLIER; one resetting later would be accepted as "a newer window". So the host now refuses a cache
+whose live windows disagree with the OAuth poll's (the Keychain's account, the one signed in now):
+`host/quota-source.mjs`, `pickQuotaSource()`, edge-logged as `Quota: the statusLine cache's windows
+are not the signed-in account's`. OAuth's window having already reset is the rollover, not another
+account. **Its blind spot, given the correction above:** two accounts whose windows reset at the
+same instants agree by this test, so a stray session on another account can still reach the cache
+when its percentage is the higher one. Nothing on the statusLine's input names the account, so
+neither side can close that; restarting the stray session does. Bound by `node host/quota-source-check.mjs` (behaviour on the real module + structural:
+`readUsage()`'s `useOauth` must come from it; `--selftest` un-wires it). **NOT live yet:** the running
+host is `/Applications/Deckhand.app`'s bundled copy, so this half ships with the next release.
+
+#### Other Claude accounts on one Mac: the MENU, not the device (2026-12-11)
+
+A second account is a second config dir (`CLAUDE_CONFIG_DIR=~/.claude-personal claude`) with its own
+Keychain item. The host now polls each one beside the default account and puts the readings on the
+tick line as `accts=personal|5h:91:71|7d:40:8681|age:30` (`host/claude-accounts.mjs`); the menu-bar
+app draws a "Claude · <name>" section per account under the default one, which then heads itself
+"Claude · default". **Nothing reaches the device** - `readExtraAccounts()` runs after the broadcast
+and `claude-accounts-check.mjs` S2 fails if it moves before it.
+
+- **Discovery:** every `~/.claude-*` directory holding a `.claude.json`, or exactly the colon-separated
+  list in `DECKHAND_CLAUDE_CONFIG_DIRS` (`~` allowed). The label is the dir's name less `.claude-`.
+  An account whose `.claude.json` names the same `accountUuid` as the default is skipped (one quota),
+  and one with no Keychain item (signed out) is skipped; both checked with `security` WITHOUT `-w`.
+- **Polling:** the default account's own token code, now taking a Keychain service
+  (`readOauthCredential`/`refreshOauthToken`/`getFreshAccessToken`), so a rotated refresh token is
+  written back to the right item. Each account has its own `oauth-{attempt,backoff,usage}-<tag>.json`
+  in the runtime dir: one account's 429 never delays another, and a restart keeps the last reading,
+  aged by its own `fetchedAt`. First poll 20 s after start, then every `OAUTH_POLL_INTERVAL_MS`.
+  The account's own statusLine cache, if that dir has deckhand's statusLine, competes under
+  `pickQuotaSource()` exactly as the default's does.
+- **Logged** once per change of the set: `Claude accounts: also polling personal (~/.claude-personal, ok)`.
+
+**Measured:** this Mac's `~/.claude-personal` resolves to `Claude Code-credentials-c681a991`, which
+exists; its token is readable without a prompt; one probe of the usage endpoint with it returned HTTP
+200, 5h 91% / 7d 40% **[CORRECTED: the same account as the default, read later in the same hour - see
+"CORRECTED AGAIN" above; this proves the token path, not a second quota]**. The menu was rendered by
+the real app (`--menu-dump`, `--menu-preview`) against the live host's latest tick line with that
+reading added as `accts=`. **Installed 2026-12-11 as a 0.1.10 alpha TEST build** (working
+tree, not notarized, build 767): the bundled host restarted on launch, found `~/.claude-personal` and
+classified it `same-as-main` - the dedupe working on real data, so this Mac rightly shows ONE Claude
+section. **NOT measured:** an `accts=` tick and a second menu section from a genuinely different
+account, because this Mac has none. The menu-bar ITEM
+(the bar's text) still shows only the default account, by choice. Bound by
+`node host/claude-accounts-check.mjs` and `--pace-check` (the `accts=` parser, including a key inside a
+session title not being read).

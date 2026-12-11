@@ -796,3 +796,12 @@ Other things that aren't obvious from a single file:
   poll's list); test it without real prompts by dropping a fake session file:
   `echo '{"session_id":"t","cwd":"/tmp/x","status":"asking","updated_at":'$(date +%s)'000}' >
   ~/.claude/deckhand-sessions/t.json` (delete it afterwards).
+
+## Other Claude accounts on this Mac (2026-12-11)
+
+`accts=` on the tick line (`parseClaudeAccounts()`, `HostStatus.accounts`) carries every Claude
+account on this Mac besides the default one - each a `CLAUDE_CONFIG_DIR` with its own Keychain item.
+The menu draws up to `MAX_EXTRA_ACCOUNTS` (3) of them as "Claude · <name>" sections under the default
+one, a fixed pool of a header plus two rows each, hidden when unused; the default section reads
+"Claude · default" whenever one is shown. The bar's own text is unchanged. Host side, discovery and what
+is and is not measured: `docs/reference/usage-tab.md`, "Other Claude accounts on one Mac".

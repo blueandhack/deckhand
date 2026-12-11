@@ -39,6 +39,8 @@ import { postToSessionInbox } from "./session-inbox.mjs";
 import { verifyPrompt, verifyTypedAnswer, verifyResume } from "./typed-answer.mjs";
 import { macTag, resolveMacTag } from "./host-tag.mjs";
 import { accountKey } from "./account-id.mjs";
+import { pickQuotaSource } from "./quota-source.mjs";
+import { discoverConfigDirs, formatAccountsField } from "./claude-accounts.mjs";
 import { toAscii, deviceText } from "./to-ascii.mjs";
 import { askChips } from "./ask-chips.mjs";
 import { fitPayload } from "./wire-fit.mjs";
@@ -934,6 +936,7 @@ function quotaWindow(pct, resetsAtMs) {
 
 // ---------- OAuth usage polling ----------
 let oauthUsage = null; // last successful fetch, plus fetchedAt
+let quotaCacheForeignLogged = false; // edge-logged, see pickQuotaSource()
 try {
   oauthUsage = JSON.parse(await fs.readFile(OAUTH_CACHE_FILE, "utf8"));
 } catch {
@@ -989,13 +992,13 @@ const OAUTH_BACKOFF_STATE = path.join(RUNTIME_DIR, "oauth-backoff.json");
 // so a burst of dev reflashes can't escalate the endpoint's rate limiter.
 const OAUTH_ATTEMPT_STATE = path.join(RUNTIME_DIR, "oauth-attempt.json");
 
-async function readOauthCredential() {
+async function readOauthCredential(service = OAUTH_KEYCHAIN_SERVICE) {
   // `security` blocks indefinitely on a locked keychain or an auth prompt, so
   // every call to it is bounded - an unbounded one stalls the OAuth chain.
   const { stdout } = await execFileAsync("security", [
     "find-generic-password",
     "-s",
-    OAUTH_KEYCHAIN_SERVICE,
+    service,
     "-w",
   ], { timeout: KEYCHAIN_TIMEOUT_MS });
   return JSON.parse(stdout);
@@ -1006,7 +1009,7 @@ async function readOauthCredential() {
 // every other field Claude Code stored. Only ever called when the access token
 // is expired/near-expiry; refuses if the refresh token itself is expired (that
 // needs a real re-login, and we must not hammer the token endpoint).
-async function refreshOauthToken(cred, retried = false) {
+async function refreshOauthToken(cred, retried = false, service = OAUTH_KEYCHAIN_SERVICE) {
   const o = cred.claudeAiOauth;
   if (!o?.refreshToken) throw new Error("no refresh token in Keychain");
   const triedToken = o.refreshToken;
@@ -1042,11 +1045,11 @@ async function refreshOauthToken(cred, retried = false) {
       // moved on, retry once with the current one instead of declaring a
       // logout. Only a genuinely dead grant should ask the user to sign in.
       if (!retried) {
-        const fresh = await readOauthCredential().catch(() => null);
+        const fresh = await readOauthCredential(service).catch(() => null);
         const newTok = fresh?.claudeAiOauth?.refreshToken;
         if (newTok && newTok !== triedToken) {
           console.log("OAuth: refresh token had been rotated elsewhere - retrying with the current one.");
-          return refreshOauthToken(fresh, true);
+          return refreshOauthToken(fresh, true, service);
         }
       }
       throw new Error(
@@ -1074,26 +1077,26 @@ async function refreshOauthToken(cred, retried = false) {
 
   // Update the keychain item in place (-U), matched by its own account + service.
   // Value passed as a direct argv (no shell) so the token bytes aren't mangled.
-  const meta = (await execFileAsync("security", ["find-generic-password", "-s", OAUTH_KEYCHAIN_SERVICE],
+  const meta = (await execFileAsync("security", ["find-generic-password", "-s", service],
     { timeout: KEYCHAIN_TIMEOUT_MS })).stdout;
   const acct = (meta.match(/"acct"<blob>="([^"]*)"/) || [])[1];
   if (!acct) throw new Error("could not read keychain account");
   await execFileAsync("security", [
-    "add-generic-password", "-U", "-a", acct, "-s", OAUTH_KEYCHAIN_SERVICE, "-w", JSON.stringify(cred),
+    "add-generic-password", "-U", "-a", acct, "-s", service, "-w", JSON.stringify(cred),
   ], { timeout: KEYCHAIN_TIMEOUT_MS });
-  console.log(`OAuth: refreshed access token (valid ${(d.expires_in / 3600).toFixed(1)}h), rotated tokens persisted.`);
+  console.log(`OAuth: refreshed access token${service === OAUTH_KEYCHAIN_SERVICE ? "" : ` for ${service}`} (valid ${(d.expires_in / 3600).toFixed(1)}h), rotated tokens persisted.`);
   return o.accessToken;
 }
 
 // A currently-valid access token, refreshing proactively if it's expired or
 // within the margin. Returns { token, cred } so a 401 can trigger one reactive
 // retry without re-reading.
-async function getFreshAccessToken() {
-  const cred = await readOauthCredential();
+async function getFreshAccessToken(service = OAUTH_KEYCHAIN_SERVICE) {
+  const cred = await readOauthCredential(service);
   const o = cred.claudeAiOauth;
   if (!o?.accessToken) throw new Error("no OAuth token in Keychain");
   if (!o.expiresAt || o.expiresAt < Date.now() + OAUTH_REFRESH_MARGIN_MS) {
-    return { token: await refreshOauthToken(cred), cred, refreshed: true };
+    return { token: await refreshOauthToken(cred, false, service), cred, refreshed: true };
   }
   return { token: o.accessToken, cred, refreshed: false };
 }
@@ -1107,6 +1110,22 @@ async function fetchOauthUsage(token) {
     },
     signal: AbortSignal.timeout(10_000),
   });
+}
+
+function parseOauthUsage(data) {
+  // Per-model weekly caps live in the limits array as "weekly_scoped"
+  // entries; we only surface Fable's since that's the scarce one.
+  const fableLimit = (data.limits ?? []).find(
+    (l) => l.kind === "weekly_scoped" && /fable/i.test(l.scope?.model?.display_name ?? "")
+  );
+  return {
+    fiveHourPct: data.five_hour?.utilization ?? null,
+    fiveHourResetsAtMs: data.five_hour?.resets_at ? Date.parse(data.five_hour.resets_at) : null,
+    sevenDayPct: data.seven_day?.utilization ?? null,
+    sevenDayResetsAtMs: data.seven_day?.resets_at ? Date.parse(data.seven_day.resets_at) : null,
+    weekFablePct: fableLimit?.percent ?? null,
+    fetchedAt: Date.now(),
+  };
 }
 
 async function pollOauthUsage() {
@@ -1189,20 +1208,7 @@ async function pollOauthUsage() {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     await fs.rm(OAUTH_BACKOFF_STATE, { force: true });
 
-    const data = await resp.json();
-    // Per-model weekly caps live in the limits array as "weekly_scoped"
-    // entries; we only surface Fable's since that's the scarce one.
-    const fableLimit = (data.limits ?? []).find(
-      (l) => l.kind === "weekly_scoped" && /fable/i.test(l.scope?.model?.display_name ?? "")
-    );
-    oauthUsage = {
-      fiveHourPct: data.five_hour?.utilization ?? null,
-      fiveHourResetsAtMs: data.five_hour?.resets_at ? Date.parse(data.five_hour.resets_at) : null,
-      sevenDayPct: data.seven_day?.utilization ?? null,
-      sevenDayResetsAtMs: data.seven_day?.resets_at ? Date.parse(data.seven_day.resets_at) : null,
-      weekFablePct: fableLimit?.percent ?? null,
-      fetchedAt: Date.now(),
-    };
+    oauthUsage = parseOauthUsage(await resp.json());
     await fs.writeFile(OAUTH_CACHE_FILE, JSON.stringify(oauthUsage)).catch(() => {});
   } catch (err) {
     // Keep any previous oauthUsage; readUsage falls back to the statusLine
@@ -1210,6 +1216,144 @@ async function pollOauthUsage() {
     console.error(`OAuth usage: ${err.message} (statusLine cache will be used)`);
   }
   setTimeout(pollOauthUsage, OAUTH_POLL_INTERVAL_MS);
+}
+
+// ---------- Extra Claude accounts on this Mac (menu-bar only) ----------
+// A second account is a second CLAUDE_CONFIG_DIR with its own Keychain item - see
+// host/claude-accounts.mjs. Each is polled like the default one (same endpoint, same
+// token refresh, same 5-minute spacing) but with its OWN back-off and attempt files,
+// so one account being rate-limited never holds the other back. Its readings go on the
+// tick line as `accts=` for the menu-bar app and NOWHERE ELSE: the device's payload is
+// unchanged (usage.ino keys accounts by link, one per Mac).
+const extraAccounts = new Map();   // tag -> { label, dir, service, usage, state }
+let extraAccountsSig = "";
+const extraStateFile = (kind, tag) => path.join(RUNTIME_DIR, `oauth-${kind}-${tag}.json`);
+// Started this long after the default poll, so a restart never fires two at once.
+const EXTRA_ACCOUNTS_FIRST_DELAY_MS = 20_000;
+
+async function discoverExtraAccounts() {
+  let entries = [];
+  try {
+    entries = await fs.readdir(os.homedir());
+  } catch {}
+  return discoverConfigDirs({
+    home: os.homedir(),
+    envList: process.env.DECKHAND_CLAUDE_CONFIG_DIRS,
+    homeEntries: entries,
+    hasClaudeJson: (d) => existsSync(path.join(d, ".claude.json")),
+  });
+}
+
+// Names only (no -w): whether the account is signed in at all, without reading a secret.
+async function keychainHasItem(service) {
+  try {
+    await execFileAsync("security", ["find-generic-password", "-s", service], { timeout: KEYCHAIN_TIMEOUT_MS });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pollOneExtraAccount(e) {
+  // The same account signed into two dirs is ONE quota: show it once, as the main one.
+  let key = "";
+  try {
+    key = accountKey(JSON.parse(await fs.readFile(path.join(e.dir, ".claude.json"), "utf8")));
+  } catch {}
+  if (key && key === acctKey) return (e.state = "same-as-main");
+  if (!(await keychainHasItem(e.service))) return (e.state = "signed-out");
+
+  try {
+    const { notBefore } = JSON.parse(await fs.readFile(extraStateFile("backoff", e.tag), "utf8"));
+    if (notBefore > Date.now()) return (e.state = "backoff");
+  } catch {}
+  try {
+    const { at } = JSON.parse(await fs.readFile(extraStateFile("attempt", e.tag), "utf8"));
+    const since = Date.now() - at;
+    // A few seconds short of the interval, so the 5-minute loop never skips every other poll.
+    if (since >= 0 && since < OAUTH_POLL_INTERVAL_MS - 10_000) return (e.state = e.usage ? "ok" : "spacing");
+  } catch {}
+
+  const { token, cred, refreshed } = await getFreshAccessToken(e.service);
+  await fs.writeFile(extraStateFile("attempt", e.tag), JSON.stringify({ at: Date.now() })).catch(() => {});
+  let resp = await fetchOauthUsage(token);
+  if (resp.status === 401 && !refreshed) resp = await fetchOauthUsage(await refreshOauthToken(cred, false, e.service));
+  if (resp.status === 429) {
+    const retryAfterSec = parseInt(resp.headers.get("retry-after") ?? "", 10);
+    const backoffMs = Number.isFinite(retryAfterSec) ? Math.min(retryAfterSec * 1000, 60 * 60_000) : OAUTH_429_BACKOFF_MS;
+    await fs.writeFile(extraStateFile("backoff", e.tag), JSON.stringify({ notBefore: Date.now() + backoffMs })).catch(() => {});
+    console.error(`OAuth usage (${e.label}): rate limited, backing off ${Math.ceil(backoffMs / 60000)}m`);
+    return (e.state = "backoff");
+  }
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  await fs.rm(extraStateFile("backoff", e.tag), { force: true });
+  e.usage = parseOauthUsage(await resp.json());
+  await fs.writeFile(extraStateFile("usage", e.tag), JSON.stringify(e.usage)).catch(() => {});
+  return (e.state = "ok");
+}
+
+async function pollExtraAccounts() {
+  if (agentSwitches().claude) {
+    const found = await discoverExtraAccounts();
+    for (const tag of [...extraAccounts.keys()]) if (!found.some((a) => a.tag === tag)) extraAccounts.delete(tag);
+    for (const a of found) {
+      let e = extraAccounts.get(a.tag);
+      if (!e) {
+        e = { ...a, usage: null, state: "new" };
+        // The last reading survives a restart, aged honestly by its own fetchedAt.
+        try {
+          e.usage = JSON.parse(await fs.readFile(extraStateFile("usage", a.tag), "utf8"));
+        } catch {}
+        extraAccounts.set(a.tag, e);
+      }
+      Object.assign(e, { label: a.label, dir: a.dir, service: a.service });
+      try {
+        await pollOneExtraAccount(e);
+      } catch (err) {
+        e.state = "error";
+        console.error(`OAuth usage (${e.label}): ${err.message}`);
+      }
+    }
+    // Logged when the SET changes, not per poll.
+    const sig = [...extraAccounts.values()].map((e) => `${e.label}:${e.state === "backoff" || e.state === "spacing" ? "ok" : e.state}`).join(",");
+    if (sig !== extraAccountsSig) {
+      extraAccountsSig = sig;
+      console.log(sig
+        ? `Claude accounts: also polling ${[...extraAccounts.values()].map((e) => `${e.label} (${e.dir.replace(os.homedir(), "~")}, ${e.state})`).join(", ")}`
+        : "Claude accounts: only the default one on this Mac.");
+    }
+  }
+  setTimeout(pollExtraAccounts, OAUTH_POLL_INTERVAL_MS);
+}
+
+// One reading per extra account for the tick line. The account's own statusLine cache
+// (deckhand-rate-limits-<tag>.json, written only if that dir has deckhand's statusLine)
+// competes with its OAuth reading under the SAME rule as the default account's.
+async function readExtraAccounts() {
+  const out = [];
+  for (const e of extraAccounts.values()) {
+    if (e.state === "same-as-main" || e.state === "signed-out") continue;
+    let cache = {};
+    try {
+      cache = JSON.parse(await fs.readFile(path.join(os.homedir(), ".claude", `deckhand-rate-limits-${e.tag}.json`), "utf8"));
+    } catch {}
+    if (!e.usage && !cache.written_at) continue;
+    const useOauth = pickQuotaSource(e.usage, cache).useOauth;
+    const at = useOauth ? e.usage.fetchedAt : cache.written_at;
+    const five = useOauth
+      ? quotaWindow(e.usage.fiveHourPct, e.usage.fiveHourResetsAtMs)
+      : quotaWindow(cache.five_hour?.used_percentage, cache.five_hour?.resets_at ? cache.five_hour.resets_at * 1000 : null);
+    const seven = useOauth
+      ? quotaWindow(e.usage.sevenDayPct, e.usage.sevenDayResetsAtMs)
+      : quotaWindow(cache.seven_day?.used_percentage, cache.seven_day?.resets_at ? cache.seven_day.resets_at * 1000 : null);
+    out.push({
+      label: e.label,
+      fiveHourPct: five.pct, fiveHourResetInMin: five.resetInMin,
+      sevenDayPct: seven.pct, sevenDayResetInMin: seven.resetInMin,
+      ageSec: at ? Math.round((Date.now() - at) / 1000) : null,
+    });
+  }
+  return out;
 }
 
 // Truncates a long path to fit the device's screen, keeping the most
@@ -2948,9 +3092,19 @@ async function readUsage() {
   // user that cache can be days old. Reset countdowns stay live either way,
   // since they're computed from absolute timestamps; only the % ages, and
   // quotaAgeSec tells the device exactly how much.
+  // ...unless the cache's windows are not the OAuth account's: then it was written by a
+  // session still holding another account's token, and OAuth wins whatever its age. See
+  // host/quota-source.mjs.
   const oauthAt = oauthUsage?.fetchedAt ?? 0;
   const cacheAt = rateLimits.written_at ?? 0;
-  const useOauth = agents.claude && !!oauthUsage && oauthAt >= cacheAt;
+  const pick = pickQuotaSource(oauthUsage, rateLimits);
+  if ((pick.reason === "other-account") !== quotaCacheForeignLogged) {
+    quotaCacheForeignLogged = pick.reason === "other-account";
+    console.error(quotaCacheForeignLogged
+      ? "Quota: the statusLine cache's windows are not the signed-in account's (a session on another account's token) - using OAuth."
+      : "Quota: the statusLine cache agrees with the signed-in account again.");
+  }
+  const useOauth = agents.claude && pick.useOauth;
   const quotaAt = useOauth ? oauthAt : cacheAt;
   const five = quotaWindow(
     useOauth ? oauthUsage.fiveHourPct : fiveHour?.used_percentage,
@@ -6336,6 +6490,8 @@ async function tick(generation = tickGeneration) {
     // twice (its USB cable and its BLE link) and the firmware is built for that;
     // adding board 1 adds one more LINK, not a second copy to anybody.
     await track("broadcast", broadcastToDevices(line));
+    // Read AFTER the broadcast and kept off `usage`: these never reach the device.
+    const extraAccts = agentSwitches().claude ? await track("readExtraAccounts", readExtraAccounts()) : [];
     console.log(
       `5h=${usage.fiveHourPct ?? "?"}% (resets ${usage.fiveHourResetInMin ?? "?"}m) ` +
         `7d=${usage.sevenDayPct ?? "?"}% (resets ${usage.sevenDayResetInMin ?? "?"}m) ` +
@@ -6367,6 +6523,9 @@ async function tick(generation = tickGeneration) {
         // Gemini usage, one entry per quota GROUP:
         // `gmq=Group|5h:usedPct:resetMin|weekly:usedPct:resetMin;Group2|...`.
         geminiQuotaLine() +
+        // Other Claude accounts on this Mac (CLAUDE_CONFIG_DIR), for the menu only:
+        // `accts=personal|5h:12:200|7d:30:9000|age:40` - see host/claude-accounts.mjs.
+        (extraAccts.length ? `accts=${formatAccountsField(extraAccts)} ` : "") +
         // The MENU's list (the device's plus Gemini), not usage.sessions: this
         // line is the menu bar's feed, and nothing reads it for the device.
         `sessions(${menuSessions.total})=${JSON.stringify(menuSessions.list)} ` +
@@ -6634,6 +6793,7 @@ console.log(
   );
 }
 setTimeout(pollOauthUsage, 0);
+setTimeout(pollExtraAccounts, EXTRA_ACCOUNTS_FIRST_DELAY_MS);
 // Its own schedule, independent of pollOauthUsage's back-off (which can return early for 15 minutes).
 // The FIRST read is the startup line below, not here: it has to finish before tick() runs.
 setInterval(refreshAccountKey, OAUTH_POLL_INTERVAL_MS);
