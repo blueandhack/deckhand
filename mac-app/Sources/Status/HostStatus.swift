@@ -39,6 +39,10 @@ struct HostStatus {
     // host from the Gemini app's own local server - see docs/reference/gemini.md.
     var gemini: [GeminiGroup] = []
     var gmAgeSec: Int? = nil
+    // Claude accounts OTHER than the default one on this Mac (`accts=`): each a second
+    // CLAUDE_CONFIG_DIR with its own Keychain item, polled by the host - see
+    // host/claude-accounts.mjs. The fields above stay the default account's.
+    var accounts: [ClaudeAccount] = []
     // Codex's window LENGTH in minutes, which the two Claude windows do not need
     // (300 and 10080 are fixed by the plan) and this one does: it is whatever
     // Codex's own rate_limits reported, 7d on a Plus plan and not guaranteed
@@ -180,6 +184,7 @@ func readStatus() -> HostStatus {
             s.cxAgeSec = field(line, "cxage=").flatMap { Int($0) }
             s.gemini = parseGeminiQuota(field(line, "gmq=") ?? "")
             s.gmAgeSec = field(line, "gmage=").flatMap { Int($0) }
+            s.accounts = parseClaudeAccounts(field(line, "accts=") ?? "")
             s.via = field(line, "via=")
             s.sessions = extractSessions(full)
             if let r = line.range(of: "sessions("), let close = line[r.upperBound...].firstIndex(of: ")") {
@@ -256,6 +261,35 @@ struct GeminiGroup: Equatable {
             if top > bestPct { best = g; bestPct = top }
         }
         return best
+    }
+}
+
+/// One extra Claude account off `accts=`, named by its config dir ("personal").
+struct ClaudeAccount: Equatable {
+    var label: String
+    var pct5h: Int?, reset5h: Int?
+    var pct7d: Int?, reset7d: Int?
+    var ageSec: Int?
+}
+
+/// `accts=personal|5h:12:200|7d:30:9000|age:40;work|5h:?:?|7d:5:100|age:?` -> accounts,
+/// in the host's order. `?` is unknown and stays nil - never 0. An entry with neither
+/// window readable is dropped, like a Gemini group with no bucket.
+func parseClaudeAccounts(_ v: String) -> [ClaudeAccount] {
+    v.split(separator: ";").compactMap { entry in
+        let parts = entry.split(separator: "|")
+        guard let name = parts.first, !name.isEmpty else { return nil }
+        var a = ClaudeAccount(label: String(name))
+        for p in parts.dropFirst() {
+            let f = p.split(separator: ":", omittingEmptySubsequences: false)
+            switch (f.first, f.count) {
+            case ("5h", 3): a.pct5h = Int(f[1]); a.reset5h = Int(f[2])
+            case ("7d", 3): a.pct7d = Int(f[1]); a.reset7d = Int(f[2])
+            case ("age", 2): a.ageSec = Int(f[1])
+            default: break
+            }
+        }
+        return a.pct5h == nil && a.pct7d == nil ? nil : a
     }
 }
 
@@ -440,4 +474,7 @@ func clip(_ t: String, _ n: Int) -> String {
 
 // The host caps its session list at 6, so a deeper pool could never fill.
 let MAX_SESSION_ROWS = 6
+// Extra Claude accounts the menu has rows for (AppDelegate.accountHeaders); more are
+// polled by the host but not drawn.
+let MAX_EXTRA_ACCOUNTS = 3
 let BAR_CELLS = 10

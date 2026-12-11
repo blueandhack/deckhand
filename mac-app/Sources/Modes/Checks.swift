@@ -433,6 +433,16 @@ func modePaceCheck() {
         eq(gq[0].buckets.map(\.window), ["5h", "weekly"], "with its windows")
         eq(gq[2].buckets.map(\.pct), [3], "Argon has its weekly one only")
         eq(parseGeminiQuota("Bad|5h:x:1;Ok|5h:3:4").map(\.name), ["Ok"], "a malformed bucket is skipped (and its empty group), never read as 0%")
+        // ACCOUNTS (accts=): other Claude logins on this Mac, off the tick line. The host's
+        // half (host/claude-accounts-check.mjs F1) pins the exact string this parses.
+        let acLine: Substring = "5h=10% (resets 30m) qage=1 accts=personal|5h:91:79|7d:40:8650|age:12;work|5h:?:?|7d:0:100|age:? sessions(1)=[{\"id\":\"a\",\"name\":\"x\",\"status\":\"working\",\"title\":\"accts=evil|5h:1:1\"}] via=usb"
+        let ac = parseClaudeAccounts(field(tickFields(acLine), "accts=") ?? "")
+        eq(ac.map(\.label), ["personal", "work"], "accts= yields one account per entry, in order")
+        eq(ac.first, ClaudeAccount(label: "personal", pct5h: 91, reset5h: 79, pct7d: 40, reset7d: 8650, ageSec: 12), "every field of an entry is read")
+        eq(ac.last?.pct5h == nil && ac.last?.pct7d == 0, true, "an unknown window is nil, a measured 0% stays 0")
+        eq(parseClaudeAccounts("gone|5h:?:?|7d:?:?|age:3").isEmpty, true, "an account with no readable window is dropped")
+        eq(parseClaudeAccounts(field(tickFields("5h=1% sessions(1)=[{\"title\":\"accts=evil|5h:1:1\"}] via=usb"), "accts=") ?? "").isEmpty, true,
+           "accts= inside a session title is not read")
         eq(GeminiGroup.primary(gq)?.name, "Gemini Models", "the bar's group is the most-used Antigravity group (85% here)")
         eq(GeminiGroup.primary(parseGeminiQuota("Gemini_Models|5h:0:300|weekly:0:5287;Claude_and_GPT_models|5h:0:300|weekly:0:10080;Gemini_4_Argon|weekly:35:4381"))?.name,
            "Gemini 4 Argon", "MEASURED 2026-11-11: Gemini Models at 0%, Argon 35% through its week - the bar shows Argon")

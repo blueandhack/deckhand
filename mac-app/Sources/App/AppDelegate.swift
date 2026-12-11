@@ -24,6 +24,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // One row per Gemini quota WINDOW (a group has up to two), a fixed pool shown or hidden like the
     // session rows (never added or removed while the menu may be open).
     let geminiRows = (0..<6).map { _ in NSMenuItem(title: "", action: nil, keyEquivalent: "") }
+    // Other Claude accounts on this Mac (`accts=`), each a header and its two windows, a
+    // fixed pool like the Gemini rows. Three is generous: each is a whole second login.
+    let accountHeaders = (0..<MAX_EXTRA_ACCOUNTS).map { _ in NSMenuItem.sectionHeader(title: "") }
+    let accountRows = (0..<MAX_EXTRA_ACCOUNTS).map { _ in
+        (NSMenuItem(title: "", action: nil, keyEquivalent: ""), NSMenuItem(title: "", action: nil, keyEquivalent: ""))
+    }
     let usageSep = NSMenuItem.separator()
     let moreSessions = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let voiceHeader = NSMenuItem.sectionHeader(title: "Last dictation")
@@ -230,7 +236,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Groups, separated: where the host stands / what quota is left / who is
         // waiting on you / the last dictation / what you can do / the app itself.
         var items: [NSMenuItem] = [statusLine, deviceLine, .separator(),
-                                   claudeHeader, q5, q7, codexHeader, cxLine, cx2Line, geminiHeader]
+                                   claudeHeader, q5, q7]
+        for i in 0..<MAX_EXTRA_ACCOUNTS { items += [accountHeaders[i], accountRows[i].0, accountRows[i].1] }
+        items += [codexHeader, cxLine, cx2Line, geminiHeader]
         items += geminiRows
         items += [usageSep,
                                    sessionsHeader]
@@ -263,7 +271,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // is a worse failure than a row that does nothing when clicked. The
         // SESSIONS header is deliberately NOT in this list: it is chrome, it
         // carries no reading, and dim is what says so.
-        for it in [q5, q7, cxLine, cx2Line, statusLine, deviceLine] + geminiRows { it.isEnabled = true }
+        for it in [q5, q7, cxLine, cx2Line, statusLine, deviceLine] + geminiRows
+                  + accountRows.flatMap({ [$0.0, $0.1] }) { it.isEnabled = true }
         // No icons on the actions: tried, and this macOS draws no item images in a
         // menu at all (a plain test menu with SF Symbols showed none).
         return menu
@@ -361,7 +370,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // no readings to show - the host stops publishing them - so it needs no test here.
         let claudeOn = AgentSwitch.claude.inMenu && (s.pct5h != nil || s.pct7d != nil)
         let codexOn = AgentSwitch.codex.inMenu && (s.cxPct != nil || s.cx2Pct != nil)
-        claudeHeader.attributedTitle = menuHeader("Claude", note: ageNote(cStale, s.quotaAgeSec))
+        // With another account beside it, the default one names itself: two sections both
+        // headed "Claude" would leave you to guess which login is which.
+        let extras = AgentSwitch.claude.inMenu ? Array(s.accounts.prefix(MAX_EXTRA_ACCOUNTS)) : []
+        claudeHeader.attributedTitle = menuHeader(extras.isEmpty ? "Claude" : "Claude \u{00B7} default",
+                                                  note: ageNote(cStale, s.quotaAgeSec))
         codexHeader.attributedTitle = menuHeader("Codex", note: ageNote(xStale, s.cxAgeSec))
         for (item, win, pct, reset, stale, shown) in [
             (q5, WINDOW_5H_MIN, s.pct5h, s.reset5h, cStale, claudeOn),
@@ -375,6 +388,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if shown { (item.attributedTitle, item.toolTip) = quotaRow(win, pct, reset, stale: stale) }
         }
         claudeHeader.isHidden = !claudeOn
+        for i in 0..<MAX_EXTRA_ACCOUNTS {
+            let header = accountHeaders[i], (r5, r7) = accountRows[i]
+            guard i < extras.count else { header.isHidden = true; r5.isHidden = true; r7.isHidden = true; continue }
+            let a = extras[i]
+            let stale = (a.ageSec ?? 0) > QUOTA_STALE_SEC
+            header.attributedTitle = menuHeader("Claude \u{00B7} \(a.label)", note: ageNote(stale, a.ageSec))
+            for (item, win, pct, reset) in [(r5, WINDOW_5H_MIN, a.pct5h, a.reset5h), (r7, WINDOW_7D_MIN, a.pct7d, a.reset7d)] {
+                let (title, tip) = quotaRow(win, pct, reset, stale: stale)
+                item.attributedTitle = title
+                item.toolTip = "Claude account \"\(a.label)\" (its own CLAUDE_CONFIG_DIR). " + tip
+                item.isHidden = false
+            }
+            header.isHidden = false
+        }
         codexHeader.isHidden = !codexOn
         // Gemini: its own models always, the other vendors' models the app offers
         // only once they have been used - five rows of 0% would be noise.
@@ -418,7 +445,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.toolTip = sentence
             item.isHidden = false
         }
-        usageSep.isHidden = !(claudeOn || codexOn || !gRows.isEmpty)
+        usageSep.isHidden = !(claudeOn || codexOn || !gRows.isEmpty || !extras.isEmpty)
 
         // ---- sessions ----
         // The header COUNTS by state, so "is anyone waiting on me" is answered
