@@ -3,28 +3,28 @@
     <channel>
         <title>Deckhand</title>
         <item>
-            <title>0.1.9</title>
+            <title>0.1.10</title>
             <description><![CDATA[
-<p><strong>Tenth alpha of Deckhand.app.</strong> Installed 0.1.x copies update to this automatically (Sparkle); new installs download the DMG below.</p>
+<p><strong>Eleventh alpha of Deckhand.app.</strong> Installed 0.1.x copies update to this automatically (Sparkle); new installs download the DMG below.</p>
 <p><strong>Requires:</strong> Apple Silicon, macOS 14 or later, and a Deckhand display (firmware is flashed from the repo with <code>./flash.sh</code>). No new firmware is needed for this release.</p>
 <h4>What's new</h4>
-<ul><li><strong>Codex in auto mode no longer shows "needs input".</strong> In auto mode, Codex's own reviewer approves commands, but Codex still told Deckhand about each approval as if it were a question for you. So the session showed "needs input" the whole time, and each approval waited 15 seconds for a tap on the display before Codex carried on. Deckhand now checks the session's approval setting: approvals Codex handles itself keep the session "working" and run without the wait. When Codex really is asking you, it shows on the display as before.</li></ul>
-<p>Nothing else changes from 0.1.8.</p>
+<ul><li><strong>Claude usage no longer jumps around.</strong> With several Claude Code sessions open, the 5-hour figure could flip between numbers like 6% and 74% within a minute. Every session reports usage, and an idle one keeps reporting the figure from its last reply, which can be hours old. Deckhand now ignores a reading that is older than the one it already has, so the number only moves when your usage really changes. If a session is still on a different account's login, Deckhand uses your signed-in account's own figures instead.</li><li><strong>Other Claude accounts on this Mac, in the menu.</strong> If you run a second account with its own config folder (for example <code>CLAUDE_CONFIG_DIR=~/.claude-personal claude</code>), the menu now shows its usage as its own "Claude · personal" section under your default one. Deckhand finds every <code>~/.claude-*</code> folder that has been signed in; set <code>DECKHAND_CLAUDE_CONFIG_DIRS</code> (folders separated by colons) to choose them yourself. A folder signed into the same account as your default login is shown once, not twice.</li></ul>
+<p>Nothing else changes from 0.1.9.</p>
 <h4>Install (new users)</h4>
-<ol><li>Download <code>Deckhand-0.1.9.dmg</code>, open it, and drag <strong>Deckhand</strong> onto <strong>Applications</strong>.</li><li>Open it from Applications and follow the setup window (it asks before touching Claude Code's settings and backs up first).</li><li>Restart Claude Code so it picks up the hooks.</li></ol>
+<ol><li>Download <code>Deckhand-0.1.10.dmg</code>, open it, and drag <strong>Deckhand</strong> onto <strong>Applications</strong>.</li><li>Open it from Applications and follow the setup window (it asks before touching Claude Code's settings and backs up first).</li><li>Restart Claude Code so it picks up the hooks.</li></ol>
 <h4>Known limits</h4>
-<p>With Claude Code switched off on the Agents pane, the display's usage cards show dashes rather than disappearing; the firmware is unchanged.</p>
+<p>A second account appears in the Mac's menu only: the display still shows one Claude account per Mac, and the text beside the menu-bar icon shows your default account. The fix for jumping figures cannot tell two accounts apart when their usage windows reset at the same moment; restarting a session that is still on an old login clears it.</p>
 <h4>Still not verified</h4>
-<p>Whether Codex's auto-reviewer can ever hand a request back to you; the USAGE tab with Codex <strong>and</strong> Antigravity both reporting, on the display itself; anything new on the smaller (2.8") display; a Mac with no Node or Homebrew installed; a notched MacBook screen's menu bar; a first-time Bluetooth prompt from a fresh permission state; and <strong>Uninstall</strong>.</p>
+<p>A second account's section with a genuinely different account (the test Mac's second folder turned out to be signed into the same account); whether Codex's auto-reviewer can ever hand a request back to you; the USAGE tab with Codex <strong>and</strong> Antigravity both reporting, on the display itself; anything new on the smaller (2.8") display; a Mac with no Node or Homebrew installed; a notched MacBook screen's menu bar; a first-time Bluetooth prompt from a fresh permission state; and <strong>Uninstall</strong>.</p>
 <p>Feedback and bug reports: <a href="https://github.com/blueandhack/deckhand/issues">Issues</a>.</p>
 ]]></description>
-            <pubDate>Fri, 13 Nov 2026 21:11:30 -0800</pubDate>
+            <pubDate>Fri, 11 Dec 2026 15:43:07 -0800</pubDate>
             <link>https://github.com/blueandhack/deckhand</link>
-            <sparkle:version>765</sparkle:version>
-            <sparkle:shortVersionString>0.1.9</sparkle:shortVersionString>
+            <sparkle:version>770</sparkle:version>
+            <sparkle:shortVersionString>0.1.10</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.9/Deckhand-0.1.9.dmg" length="33111588" type="application/octet-stream" sparkle:edSignature="BYkMC8HNHqnHD0XVn8siPDTNfW1mu5d15LSTR4YA5PrL8vEhH576VxC6bulYHapzv6sdVTvkjs9Xzt1nTDE0Aw=="/>
+            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.10/Deckhand-0.1.10.dmg" length="33158719" type="application/octet-stream" sparkle:edSignature="wBlpk3IqTmVJR65ClqUayter1CAJezPUOjLoLnzp7Ulav6+7EXxBoNJAHdRuT2S+Z1L4diqmBiQ8tX2dPU3QAg=="/>
         </item>
     </channel>
 </rss>
