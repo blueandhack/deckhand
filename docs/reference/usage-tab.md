@@ -656,6 +656,8 @@ rises, so a reading is accepted only for a LATER window or the same window at a 
 does not refresh `written_at`, so ten idle sessions cannot keep the cache "newer" than an OAuth poll
 that has seen the quota rise. A rejection is logged to `deckhand-statusline-debug.log` with the
 session id. The temp file is now per-pid: ten writers at ~1/s were sharing one `.tmp` name.
+**CORRECTED 2026-12-13: "within one window usage only rises" is FALSE** - see "A window that went
+DOWN", below. The rule held 98% for fourteen hours against a real 26-34%.
 
 **One cache per `CLAUDE_CONFIG_DIR`.** A non-default config dir writes
 `~/.claude/deckhand-rate-limits-<8 hex>.json`, the suffix being the one Claude Code puts on that
@@ -688,6 +690,51 @@ when its percentage is the higher one. Nothing on the statusLine's input names t
 neither side can close that; restarting the stray session does. Bound by `node host/quota-source-check.mjs` (behaviour on the real module + structural:
 `readUsage()`'s `useOauth` must come from it; `--selftest` un-wires it). **NOT live yet:** the running
 host is `/Applications/Deckhand.app`'s bundled copy, so this half ships with the next release.
+
+#### A window that went DOWN: the monotonic rule held 98% for fourteen hours (2026-12-13)
+
+**Symptom, reported as "the 7d usage is 98% but Claude Code says it isn't":** the tick line flipped
+`7d=98% src=cache` <-> `7d=33% src=oauth`, hundreds of ticks each way, from 2026-12-13 ~09:30Z to
+2026-12-14 07:25Z, the 5h figure agreeing between them.
+
+**What happened, from `deckhand-statusline-debug.log`:** the week climbed 89% (05:22Z) -> 92% -> 98%
+(first held at 09:15Z), then a live session reported **0%** at 09:36Z with the SAME `resets_at`
+(1797544800, 2026-12-17 22:00Z), and climbed from there: 6, 8, 9, 19, 20, 22, 25 ... 34-35% by
+07:25Z the next day. The weekly usage was reset without its window moving. Why is not known from
+here - an out-of-band reset on Anthropic's side is the likely reading; nothing on this Mac caused it.
+The OAuth poll agreed with the live session (26% -> 34% over the same hours). The monotonic rule
+called every one of those readings `lower-in-window` and kept 98%. And because each 5h accept bumped
+`written_at`, `pickQuotaSource()`'s "newer" rule kept choosing the cache whenever its last 5h accept
+was later than the last OAuth poll. So the tick flipped. Two things were wrong: the rule's premise,
+and a whole-file `written_at` standing in for both windows' freshness.
+
+**Fix, statusLine (`mergeWindow(held, incoming, nowSec, prev)`):** each session's last report per
+window is kept in `~/.claude/deckhand-statusline-seen/<session>.json`, written only when it changes
+and pruned after 8 days. A session's `rate_limits` only change when it gets a new API response, so:
+- **a repeat of its own last figure is never news** (`repeat`, not logged). This is what keeps the
+  stale figures out after a reset. The idle sessions' frozen pre-reset 74%/83% are then HIGHER than
+  the present, and "higher wins" alone would have put them straight back. `statusline-check` 11c is
+  that case, and `--selftest-repeat` (the repeat rule deleted) fails on it by name.
+- **a session whose own reading CHANGED within the window is the present, up or down**
+  (`accept-lower`, logged as `<window> went DOWN in its window`).
+- **a session's FIRST report keeps the monotonic rule** (later window, or higher). It may be
+  arbitrarily old, and a lower one waits for that session to move. That includes every session at
+  the moment this script is installed, so the cache comes down at the next move of a live session,
+  not at install.
+- each accepted window now carries its own `at` (ms).
+
+The debug log also stopped logging repeats: re-rejecting idle sessions every ~15 s had grown it to
+40 MB since 2026-12-11.
+
+**Fix, host (`pickQuotaSource()`, reason `rewind`):** if OAuth was fetched AFTER the cache last
+accepted a window (that window's `at`; a file written before `at` existed counts as old) and reads
+that same window more than `REWIND_MIN_POINTS` (1) lower, the cache missed a reset and OAuth wins.
+Edge-logged as `Quota: the statusLine cache holds a higher figure than a newer OAuth poll`. Bound by
+`quota-source-check` B10-B13. Removing the rule was tried and fails B10 and B11 by name.
+
+**NOT live yet on the host side:** the running host is `/Applications/Deckhand.app`'s bundled copy
+(0.1.10), so `rewind` ships with the next release. The statusLine half WAS copied to `~/.claude/` on
+2026-12-14 07:30Z; what it did is recorded below.
 
 #### Other Claude accounts on one Mac: the MENU, not the device (2026-12-11)
 
@@ -724,3 +771,35 @@ account, because this Mac has none. The menu-bar ITEM
 (the bar's text) still shows only the default account, by choice. Bound by
 `node host/claude-accounts-check.mjs` and `--pace-check` (the `accts=` parser, including a key inside a
 session title not being read).
+
+#### Codex accounts: the figure is the SIGNED-IN account's (2026-12-14)
+
+Before this, the Codex figure was "the newest `rate_limits` in any rollout". With one account that
+is right. With two (a `/login` to another account in `~/.codex`, or a second `CODEX_HOME`) the figure
+would follow whichever account wrote last: the Claude statusLine flip-flop of 2026-12-11 again.
+
+**What tells them apart:** every rollout's `session_meta` carries `creator_account_id`, and
+`~/.codex/auth.json` carries the signed-in `tokens.account_id`. Measured on this Mac: 15 rollouts, one
+creator id, equal to auth.json's (compared as sha256 prefixes, `6a466b84`).
+
+**The rule** (`host/codex-accounts.mjs`, `splitCodexAccounts()`):
+- **Main** is the signed-in account's newest reading. A rollout with no creator id counts as that
+  account's.
+- **Signed in, but no reading of its own yet:** main is EMPTY. It is not another account's.
+- **Every other account** with a window that has not reset becomes an `accts=` entry. Those are
+  menu-bar app only, never the device.
+- **auth.json unreadable:** the old newest-wins rule.
+- **Other homes:** `~/.codex-*` dirs with an auth.json, or `DECKHAND_CODEX_HOMES`. Their rollouts from
+  the last 8 days are read for usage only, never as session rows, and the account signed in there is
+  labelled by the dir's name.
+
+Bound by `node host/codex-accounts-check.mjs`: 12 behaviour assertions plus 5 structural, the
+structural half reading `readCodexRollout()` and `readCodexSessions()`. `--selftest` restores
+newest-wins and must fail.
+
+**Not verified:** a Mac with a second Codex account. This one has one, so the split has run here only
+as "main = the one account, no extras".
+
+The `accts=` field changed shape for this: `docs/reference/menu-bar.md`, "Choosing which accounts
+show".
+

@@ -65,12 +65,22 @@ export function discoverConfigDirs({ home, envList, homeEntries, hasClaudeJson }
   return out;
 }
 
-// `accts=personal|5h:12:200|7d:30:9000|age:40;work|5h:?:?|7d:5:100|age:?`
-// One entry per extra account, in discovery order. `?` is unknown - never 0, because
-// an absent number is not a measurement (the same rule as gmq=).
+// `accts=claude/c681a991/personal|300:12:200|10080:30:9000|age:40;codex/1f2e3d4c/work|10080:5:100|age:?`
+// One entry per account OTHER than each agent's main one, for the menu-bar app:
+//   <agent>/<key>/<label>|<window minutes>:<used %>:<reset minutes>|...|age:<seconds>
+// `agent` says which agent's account it is (claude, codex), `key` is a stable 8-hex id
+// the app keys its per-account choices on (a config dir's tag, a hashed Codex account
+// id), `label` is what the menu calls it. A window is named by its LENGTH, not "5h"/"7d",
+// because Codex plans differ in theirs. `?` is unknown - never 0, because an absent
+// number is not a measurement (the same rule as gmq=). (Before 2026-12-14 it was
+// `label|5h:p:r|7d:p:r|age:s`, Claude only; the app and host ship together in one bundle,
+// so nothing reads the old form.)
 export function formatAccountsField(readings) {
   const n = (v) => (v == null || !Number.isFinite(v) ? "?" : String(Math.round(v)));
+  const clean = (v, re) => String(v ?? "").replace(re, "") || "?";
   return readings.map((r) =>
-    `${r.label}|5h:${n(r.fiveHourPct)}:${n(r.fiveHourResetInMin)}|7d:${n(r.sevenDayPct)}:${n(r.sevenDayResetInMin)}|age:${n(r.ageSec)}`
+    [`${clean(r.agent, /[^a-z]/g)}/${clean(r.key, /[^A-Za-z0-9]/g)}/${clean(r.label, /[^A-Za-z0-9_-]/g)}`,
+     ...(r.windows ?? []).map((w) => `${n(w.min)}:${n(w.pct)}:${n(w.resetMin)}`),
+     `age:${n(r.ageSec)}`].join("|")
   ).join(";");
 }

@@ -135,11 +135,18 @@ func modeBarPreview() {
         s.running = true; s.pct5h = 19; s.reset5h = 200; s.pct7d = 41; s.reset7d = 2900; s.quotaAgeSec = 1
         s.cxPct = 100; s.cxReset = 12; s.cxWinMin = 300; s.cx2Pct = 62; s.cx2Reset = 8400; s.cx2WinMin = 10080; s.cxAgeSec = 5
         s.gemini = parseGeminiQuota("Gemini_Models|5h:23:180|weekly:9:9000;Gemini_4_Argon|weekly:3:9956"); s.gmAgeSec = 20
+        // Two other accounts, off beside the icon unless chosen - which a preview can do
+        // without writing anything: `-acctBar.claude.c681a991 YES` lands in the volatile
+        // argument domain.
+        s.accounts = parseUsageAccounts("claude/c681a991/personal|300:46:120|10080:47:5000|age:30;codex/1f2e3d4c/work|300:12:200|10080:63:6000|age:40")
         s.sessions = [SessionRow(id: "a", status: "waiting"), SessionRow(id: "b", status: "waiting"), SessionRow(id: "c", status: "working"),
                       SessionRow(id: "d", status: "asking"), SessionRow(id: "e", status: "asking")]
         let h = NSStatusBar.system.thickness, scale: CGFloat = 2, pad: CGFloat = 10, rowH = h + 8
         let tiers = BarTier.allCases.reversed()
-        let width: CGFloat = 2 * (190 + pad * 2)
+        // As wide as the widest size actually is (other accounts' columns can double it),
+        // never narrower than the 190pt it always was.
+        let widest = tiers.map { barImage(barModel(s, tier: $0), boat: .solid, colourful: true, height: h).size.width }.max() ?? 0
+        let width: CGFloat = 2 * (max(190, widest) + pad * 2)
         let img = NSImage(size: NSSize(width: width, height: CGFloat(tiers.count) * rowH + pad))
         img.lockFocus()
         for (col, dark) in [false, true].enumerated() {

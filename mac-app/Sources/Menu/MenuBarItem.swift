@@ -129,6 +129,7 @@ func barModel(_ s: HostStatus, tier: BarTier, previewing: Bool = false) -> BarMo
                                  top: barCell(s.pct5h, reset: s.reset5h, window: WINDOW_5H_MIN, stale: stale),
                                  bottom: barCell(s.pct7d, reset: s.reset7d, window: WINDOW_7D_MIN, stale: stale)))
     }
+    m.quotas += accountColumns(s, .claude, previewing: previewing)
     if allowed(.codex), s.cxPct != nil || s.cx2Pct != nil {
         let stale = (s.cxAgeSec ?? 0) > QUOTA_STALE_SEC
         m.quotas.append(BarQuota(
@@ -137,6 +138,7 @@ func barModel(_ s: HostStatus, tier: BarTier, previewing: Bool = false) -> BarMo
             bottom: barCell(s.cx2Pct, reset: s.cx2Reset, window: s.cx2WinMin, stale: stale),
             windows: [s.cxWinMin, s.cx2WinMin]))
     }
+    m.quotas += accountColumns(s, .codex, previewing: previewing)
     if allowed(.gemini), let g = GeminiGroup.primary(s.gemini) {
         // Antigravity's most-used Gemini allowance (GeminiGroup.primary), 5h over weekly
         // like the others - from its own quota summary, which names both windows, so
@@ -180,6 +182,29 @@ func barModel(_ s: HostStatus, tier: BarTier, previewing: Bool = false) -> BarMo
         m.working = s.sessions.filter { $0.status == "working" }.count
     }
     return m
+}
+
+/// The tag over another account's column: its label, short and in capitals like CX and
+/// AG - Codex's prefixed with CX, so "PERS" is a Claude account and "CX WORK" a Codex one.
+/// A label that is only a hash ("acct-1f2e") shows the hash.
+func accountTag(_ a: UsageAccount) -> String {
+    let base = a.label.hasPrefix("acct-") ? String(a.label.dropFirst(5)) : a.label
+    let short = String(base.prefix(4)).uppercased()
+    return a.agent == "codex" ? "CX \(short)" : short
+}
+
+/// One column per OTHER account of `agent` the person put beside the icon (Settings >
+/// Agents; off by default), placed right after that agent's own column. The same
+/// "only while no device is connected" rule as every mirroring column.
+func accountColumns(_ s: HostStatus, _ agent: AgentSwitch, previewing: Bool) -> [BarQuota] {
+    if !previewing && BarPref.onlyOffline.on && s.deviceConnected { return [] }
+    return s.accounts.filter { $0.agent == agent.rawValue && $0.shown(.bar) }.prefix(MAX_EXTRA_ACCOUNTS).map { a in
+        let stale = (a.ageSec ?? 0) > QUOTA_STALE_SEC
+        let wins = Array(a.windows.prefix(2))
+        let cell = { (w: UsageWindow) in barCell(w.pct, reset: w.reset, window: w.min, stale: stale) }
+        return BarQuota(tag: accountTag(a), top: cell(wins[0]), bottom: wins.count > 1 ? cell(wins[1]) : nil,
+                        windows: wins.map(\.min))
+    }
 }
 
 /// The model as one line, for --menu-dump and the checks. Columns are bracketed,
@@ -361,6 +386,19 @@ func barTooltip(_ s: HostStatus) -> String {
             lines.append("\(name): \(pct)% used, no pace: this reading is \(humanMinutes((s.cxAgeSec ?? 0) / 60)) old")
         } else {
             lines.append("\(name): " + paceWords(pct: pct, pace: pacePct(resetInMin: s.cx2Reset, windowMin: s.cx2WinMin)))
+        }
+    }
+    // Other accounts' columns name themselves in full: the tag is four letters.
+    for agent in [AgentSwitch.claude, .codex] where !(BarPref.onlyOffline.on && s.deviceConnected) {
+        for a in s.accounts.filter({ $0.agent == agent.rawValue && $0.shown(.bar) }).prefix(MAX_EXTRA_ACCOUNTS) {
+            let who = "\(accountTag(a)) (\(agent.title) account \"\(a.label)\")"
+            let stale = (a.ageSec ?? 0) > QUOTA_STALE_SEC
+            for w in a.windows.prefix(2) {
+                let name = "\(who) \(codexWindowLabel(w.min, fallback: "window"))"
+                guard let pct = w.pct else { lines.append("\(name): no current reading - its window has reset"); continue }
+                lines.append(stale ? "\(name): \(pct)% used, no pace: this reading is \(humanMinutes((a.ageSec ?? 0) / 60)) old"
+                                   : "\(name): " + paceWords(pct: pct, pace: pacePct(resetInMin: w.reset, windowMin: w.min)))
+            }
         }
     }
     if let g = geminiTooltip(s) { lines.append(g) }

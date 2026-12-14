@@ -805,3 +805,58 @@ The menu draws up to `MAX_EXTRA_ACCOUNTS` (3) of them as "Claude · <name>" sect
 one, a fixed pool of a header plus two rows each, hidden when unused; the default section reads
 "Claude · default" whenever one is shown. The bar's own text is unchanged. Host side, discovery and what
 is and is not measured: `docs/reference/usage-tab.md`, "Other Claude accounts on one Mac".
+**CORRECTED 2026-12-14:** `parseClaudeAccounts()` and `ClaudeAccount` are gone. They became
+`parseUsageAccounts()` / `UsageAccount`, which cover Codex too, and "the bar's own text is unchanged"
+no longer holds once a person chooses otherwise. See the next section.
+
+## Choosing which accounts show, and where (2026-12-14)
+
+Asked for as "if they have multiple Codex, Claude Code or agy accounts, let them pick which to show, in
+the menu bar or the drop-down".
+
+**What an account is.**
+- **Claude:** every `~/.claude-*` config dir, as before.
+- **Codex:** every account its rollouts name (`creator_account_id`) other than the one signed in to
+  `~/.codex`, including the accounts of other `CODEX_HOME`s (`~/.codex-*`). See `usage-tab.md`.
+- **Antigravity:** none. This Mac has one OAuth token file
+  (`~/.gemini/jetski-standalone-oauth-token`), and the quota summary the host reads names no account,
+  so nothing could tell a second account apart. Settings says so in Antigravity's footer instead of
+  offering a picker with nothing in it. NOT verified against a Mac that really has two Antigravity
+  logins, and no hub was running to ask `GetUserStatus` either.
+
+**The tick line** (`accts=`, host/claude-accounts.mjs `formatAccountsField`): one entry per account,
+`<agent>/<key>/<label>|<window minutes>:<pct>:<reset min>|...|age:<s>`. Windows are named by length
+because Codex plans differ. `key` is 8 hex (a config dir's tag, or a sha256 prefix of the Codex
+account id - the id itself never reaches the log).
+
+**The choices** (`Agents.swift`, `AccountPlace`). These are Mac-side `UserDefaults`, never written to
+the host or the display:
+- **The main account** keeps the switches it always had: `barShowUsage`/`barShowCodex` beside the icon,
+  `menuShow.<agent>` in the menu. Nothing chosen before 0.1.11 moves.
+- **Every other account** gets `acctBar.<agent>.<key>` (beside the icon, default OFF, so a second login
+  never widens the bar by itself) and `acctMenu.<agent>.<key>` (in the menu, default ON, what 0.1.10
+  did).
+- **Settings > Agents:** an agent with more than one account swaps its two switches for one row per
+  account, with a checkbox for each place. The main row's boxes ARE the old switches.
+
+**Beside the icon:** `accountColumns()` puts each chosen account's column right after its agent's own.
+The tag is the label, four capitals ("PERS"); a Codex account's is "CX WORK", and a hash-only label
+shows its hash. The tag borrows the 5h/7d row labels when the Claude column is there, like CX and AG
+do. "Only while no device is connected" applies to these columns too, and the tooltip names each one
+in full. **In the menu:** a fixed pool of three per agent (`accountPools`), placed under that agent's
+own section. The main section is headed "Claude · default" or "Codex · signed in" whenever another
+account's section is shown.
+
+**Measured / checked:**
+- `--pace-check` (133): the parser, both defaults, a chosen column's placement and tag, "default off,
+  other on", and "only while offline". It sets the choices in the VOLATILE argument domain, so it never
+  writes the person's own. Making the bar ignore the choice was tried, and it fails "so the bar has no
+  column for it" by name.
+- `--menu-dump` and `--agents-preview` against a copied runtime dir with a fake `accts=` showed both
+  sections and both rows.
+- `--bar-preview <png> -acctBar.claude.c681a991 YES -acctBar.codex.1f2e3d4c YES` draws both columns.
+  Its canvas now grows to the widest size; at the fixed 190pt it clipped them.
+
+**Not seen in the real menu bar with a real second account:** this Mac has one Codex account, and its
+one extra Claude dir is the same account as the default (`usage-tab.md`).
+

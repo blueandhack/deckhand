@@ -39,10 +39,11 @@ struct HostStatus {
     // host from the Gemini app's own local server - see docs/reference/gemini.md.
     var gemini: [GeminiGroup] = []
     var gmAgeSec: Int? = nil
-    // Claude accounts OTHER than the default one on this Mac (`accts=`): each a second
-    // CLAUDE_CONFIG_DIR with its own Keychain item, polled by the host - see
-    // host/claude-accounts.mjs. The fields above stay the default account's.
-    var accounts: [ClaudeAccount] = []
+    // Accounts OTHER than each agent's main one on this Mac (`accts=`): a second Claude
+    // CLAUDE_CONFIG_DIR with its own Keychain item (host/claude-accounts.mjs), or a Codex
+    // account that is not the signed-in one (host/codex-accounts.mjs). The fields above
+    // stay each agent's main account's.
+    var accounts: [UsageAccount] = []
     // Codex's window LENGTH in minutes, which the two Claude windows do not need
     // (300 and 10080 are fixed by the plan) and this one does: it is whatever
     // Codex's own rate_limits reported, 7d on a Plus plan and not guaranteed
@@ -184,7 +185,7 @@ func readStatus() -> HostStatus {
             s.cxAgeSec = field(line, "cxage=").flatMap { Int($0) }
             s.gemini = parseGeminiQuota(field(line, "gmq=") ?? "")
             s.gmAgeSec = field(line, "gmage=").flatMap { Int($0) }
-            s.accounts = parseClaudeAccounts(field(line, "accts=") ?? "")
+            s.accounts = parseUsageAccounts(field(line, "accts=") ?? "")
             s.via = field(line, "via=")
             s.sessions = extractSessions(full)
             if let r = line.range(of: "sessions("), let close = line[r.upperBound...].firstIndex(of: ")") {
@@ -264,32 +265,47 @@ struct GeminiGroup: Equatable {
     }
 }
 
-/// One extra Claude account off `accts=`, named by its config dir ("personal").
-struct ClaudeAccount: Equatable {
-    var label: String
-    var pct5h: Int?, reset5h: Int?
-    var pct7d: Int?, reset7d: Int?
-    var ageSec: Int?
+/// One window of an account off `accts=`: its length in minutes, used %, minutes to reset.
+struct UsageWindow: Equatable {
+    var min: Int?
+    var pct: Int?
+    var reset: Int?
 }
 
-/// `accts=personal|5h:12:200|7d:30:9000|age:40;work|5h:?:?|7d:5:100|age:?` -> accounts,
-/// in the host's order. `?` is unknown and stays nil - never 0. An entry with neither
-/// window readable is dropped, like a Gemini group with no bucket.
-func parseClaudeAccounts(_ v: String) -> [ClaudeAccount] {
+/// An account OTHER than its agent's main one, off `accts=` (host/claude-accounts.mjs's
+/// formatAccountsField): a Claude config dir ("personal"), or a Codex account that is not
+/// the one signed in ("work", or "acct-1f2e" when no CODEX_HOME names it).
+struct UsageAccount: Equatable {
+    var agent: String          // "claude", "codex"
+    var key: String            // stable 8 hex: what the per-account choices are stored under
+    var label: String
+    var windows: [UsageWindow] = []
+    var ageSec: Int?
+
+    /// The window of exactly this length, if the account has one.
+    func window(_ min: Int) -> UsageWindow? { windows.first { $0.min == min } }
+    var agentSwitch: AgentSwitch? { AgentSwitch(rawValue: agent) }
+}
+
+/// `accts=claude/c681a991/personal|300:12:200|10080:30:9000|age:40;codex/1f2e3d4c/work|10080:5:100|age:?`
+/// -> accounts, in the host's order. `?` is unknown and stays nil - never 0. An entry with
+/// no readable window is dropped, like a Gemini group with no bucket, and so is one whose
+/// head is not agent/key/label - which is also how the field written before 2026-12-14
+/// (`personal|5h:...`) reads: as nothing, rather than as a wrong account.
+func parseUsageAccounts(_ v: String) -> [UsageAccount] {
     v.split(separator: ";").compactMap { entry in
         let parts = entry.split(separator: "|")
-        guard let name = parts.first, !name.isEmpty else { return nil }
-        var a = ClaudeAccount(label: String(name))
+        guard let head = parts.first else { return nil }
+        let id = head.split(separator: "/", omittingEmptySubsequences: false)
+        guard id.count == 3, !id[0].isEmpty, !id[1].isEmpty, !id[2].isEmpty else { return nil }
+        var a = UsageAccount(agent: String(id[0]), key: String(id[1]), label: String(id[2]))
         for p in parts.dropFirst() {
             let f = p.split(separator: ":", omittingEmptySubsequences: false)
-            switch (f.first, f.count) {
-            case ("5h", 3): a.pct5h = Int(f[1]); a.reset5h = Int(f[2])
-            case ("7d", 3): a.pct7d = Int(f[1]); a.reset7d = Int(f[2])
-            case ("age", 2): a.ageSec = Int(f[1])
-            default: break
-            }
+            if f.count == 2, f[0] == "age" { a.ageSec = Int(f[1]); continue }
+            guard f.count == 3, let m = Int(f[0]), m > 0 else { continue }
+            a.windows.append(UsageWindow(min: m, pct: Int(f[1]), reset: Int(f[2])))
         }
-        return a.pct5h == nil && a.pct7d == nil ? nil : a
+        return a.windows.contains { $0.pct != nil } ? a : nil
     }
 }
 
@@ -474,7 +490,7 @@ func clip(_ t: String, _ n: Int) -> String {
 
 // The host caps its session list at 6, so a deeper pool could never fill.
 let MAX_SESSION_ROWS = 6
-// Extra Claude accounts the menu has rows for (AppDelegate.accountHeaders); more are
-// polled by the host but not drawn.
+// Extra accounts PER AGENT the menu has rows for (AppDelegate.accountPools); more are
+// polled by the host but not drawn - and Settings > Agents says so.
 let MAX_EXTRA_ACCOUNTS = 3
 let BAR_CELLS = 10

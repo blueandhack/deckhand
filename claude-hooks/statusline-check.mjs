@@ -11,14 +11,18 @@
 // every assertion is about the shipped file rather than a mirror of it.
 //
 //   node claude-hooks/statusline-check.mjs
-//   node claude-hooks/statusline-check.mjs --selftest   (disables the guard; must FAIL)
+//   node claude-hooks/statusline-check.mjs --selftest          (disables the guard; must FAIL)
+//   node claude-hooks/statusline-check.mjs --selftest-repeat   (repeats count as news; must FAIL)
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-const SELFTEST = process.argv.includes("--selftest");
+// --selftest: the guard waves everything through. --selftest-repeat: a session's
+// repeat of its own last figure counts as news again. Each must FAIL.
+const SELFTEST_REPEAT = process.argv.includes("--selftest-repeat");
+const SELFTEST = SELFTEST_REPEAT || process.argv.includes("--selftest");
 const REAL = path.join(import.meta.dirname, "deckhand-statusline.mjs");
 
 let pass = 0;
@@ -32,8 +36,10 @@ let script = REAL;
 if (SELFTEST) {
   // The fault: the guard waves everything through, i.e. the old blind overwrite.
   const src = fs.readFileSync(REAL, "utf8");
-  const broken = src.replace(/function mergeWindow\(held, incoming, nowSec\) \{/,
-    'function mergeWindow(held, incoming, nowSec) {\n  if (incoming && typeof incoming.used_percentage === "number") return "accept";');
+  const broken = SELFTEST_REPEAT
+    ? src.replace(/\n  if \(samePrevWindow && prev\.used_percentage === incoming\.used_percentage\) return "repeat";/, "")
+    : src.replace(/function mergeWindow\(held, incoming, nowSec, prev\) \{/,
+    'function mergeWindow(held, incoming, nowSec, prev) {\n  if (incoming && typeof incoming.used_percentage === "number") return "accept";');
   if (broken === src) {
     console.error("selftest: could not find mergeWindow() to break - the checker no longer binds the script");
     process.exit(1);
@@ -51,9 +57,9 @@ function freshHome() {
   fs.mkdirSync(path.join(home, ".claude"));
   return home;
 }
-function run(home, rate, env = {}) {
+function run(home, rate, env = {}, sessionId = "abcdef1234") {
   const r = spawnSync(process.execPath, [script], {
-    input: JSON.stringify({ model: { display_name: "Opus" }, session_id: "abcdef1234", rate_limits: rate }),
+    input: JSON.stringify({ model: { display_name: "Opus" }, session_id: sessionId, rate_limits: rate }),
     env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: "", ...env },
     encoding: "utf8",
   });
@@ -79,7 +85,7 @@ ok(c?.five_hour?.used_percentage === 73 && c?.seven_day?.used_percentage === 37,
 // 2. A stale session, same windows, lower figures: ignored, written_at untouched.
 const at = c?.written_at;
 await new Promise((r) => setTimeout(r, 5));
-const line = run(home, { five_hour: fh(6), seven_day: sd(10) });
+const line = run(home, { five_hour: fh(6), seven_day: sd(10) }, {}, "stale0001");   // ANOTHER session
 c = cacheOf(home);
 ok(c?.five_hour?.used_percentage === 73, "2a stale lower 5h in the same window is rejected");
 ok(c?.seven_day?.used_percentage === 37, "2b stale lower week in the same window is rejected");
@@ -112,8 +118,9 @@ ok(cacheOf(home)?.five_hour?.used_percentage === 4, "7 an expired held window gi
 
 // 8. The 2026-12-11 sequence from host.log, replayed: the cache ends at the max.
 home = freshHome();
-for (const [a, b] of [[6, 28], [71, 37], [73, 37], [6, 16], [74, 10], [6, 28]])
-  run(home, { five_hour: fh(a), seven_day: sd(b) });
+// Six different sessions, each reporting once - which is what the log showed.
+for (const [n, [a, b]] of [[6, 28], [71, 37], [73, 37], [6, 16], [74, 10], [6, 28]].entries())
+  run(home, { five_hour: fh(a), seven_day: sd(b) }, {}, `flip000${n}`);
 c = cacheOf(home);
 ok(c?.five_hour?.used_percentage === 74 && c?.seven_day?.used_percentage === 37,
   `8 the measured flip-flop settles at 74%/37% (got ${c?.five_hour?.used_percentage}%/${c?.seven_day?.used_percentage}%)`);
@@ -135,6 +142,30 @@ ok(cacheOf(home, `deckhand-rate-limits-${tag}.json`)?.five_hour?.used_percentage
 // 10. CLAUDE_CONFIG_DIR naming the default dir is the default account.
 run(home, { five_hour: fh(80) }, { CLAUDE_CONFIG_DIR: path.join(home, ".claude") });
 ok(cacheOf(home)?.five_hour?.used_percentage === 80, "10 CLAUDE_CONFIG_DIR=~/.claude writes the default file");
+
+// 11. A window that goes DOWN (measured 2026-12-13: the week 98% -> 0%, same resets_at).
+//     One live session moving is the present; idle sessions repeating a frozen figure
+//     are not, however many of them there are.
+home = freshHome();
+run(home, { seven_day: sd(98) }, {}, "live0001");          // the live session, before the reset
+run(home, { seven_day: sd(74) }, {}, "idle0001");          // idle sessions' frozen figures
+run(home, { seven_day: sd(83) }, {}, "idle0002");
+ok(cacheOf(home)?.seven_day?.used_percentage === 98, "11a idle sessions' lower figures are still stale");
+run(home, { seven_day: sd(0) }, {}, "live0001");           // the reset, seen by the live one
+ok(cacheOf(home)?.seven_day?.used_percentage === 0, `11b a session whose own reading MOVED down is the present (got ${cacheOf(home)?.seven_day?.used_percentage}%)`);
+run(home, { seven_day: sd(74) }, {}, "idle0001");
+run(home, { seven_day: sd(83) }, {}, "idle0002");
+ok(cacheOf(home)?.seven_day?.used_percentage === 0, "11c ...and the idle sessions' figures do not put it back (they did not move)");
+run(home, { seven_day: sd(34) }, {}, "idle0002");          // an idle one wakes: its reading moves 83 -> 34
+ok(cacheOf(home)?.seven_day?.used_percentage === 34, "11d a woken session's first new reading counts");
+run(home, { seven_day: sd(20) }, {}, "newsess1");          // a session never seen before, lower
+ok(cacheOf(home)?.seven_day?.used_percentage === 34, "11e a session's FIRST report cannot lower the window (it may be stale)");
+ok(typeof cacheOf(home)?.seven_day?.at === "number", "11f an accepted window carries its own `at` for the host");
+const dbg = fs.readFileSync(path.join(home, ".claude", "deckhand-statusline-debug.log"), "utf8");
+run(home, { seven_day: sd(74) }, {}, "idle0001");
+run(home, { seven_day: sd(74) }, {}, "idle0001");
+const dbg2 = fs.readFileSync(path.join(home, ".claude", "deckhand-statusline-debug.log"), "utf8");
+ok((dbg2.slice(dbg.length).match(/stale seven_day/g) ?? []).length === 0, "11g an idle session repeating the same rejected figure is not logged again");
 
 // The keychain suffix claim, checked against this Mac's own Keychain where it can be:
 // names only (no -w / -d), so no secret is read.

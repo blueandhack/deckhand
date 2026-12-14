@@ -11,7 +11,7 @@
 //   node host/quota-source-check.mjs --selftest   (structural: un-wires the call; must FAIL)
 import fs from "node:fs";
 import path from "node:path";
-import { pickQuotaSource, SAME_WINDOW_SLACK_MS } from "./quota-source.mjs";
+import { pickQuotaSource, SAME_WINDOW_SLACK_MS, REWIND_MIN_POINTS } from "./quota-source.mjs";
 
 const SELFTEST = process.argv.includes("--selftest");
 let pass = 0;
@@ -49,6 +49,23 @@ ok(pickQuotaSource(null, cache(now), now).reason === "no-oauth", "B7 no OAuth re
 ok(pickQuotaSource(oauth(now), {}, now).useOauth, "B8 no cache: OAuth");
 p = pickQuotaSource(oauth(now - 240_000), { five_hour: { used_percentage: 3 }, written_at: now }, now);
 ok(!p.useOauth, "B9 a cache window with no resets_at is not evidence of another account");
+
+// The 2026-12-13 rewind: the week went 98% -> 0% with resets_at unchanged, the cache kept
+// 98% (accepted ~09:15Z), its written_at kept moving with the 5h window, OAuth read 34%.
+const RW7 = Date.UTC(2026, 11, 17, 22, 0);
+const rw = (cacheAt, sevenAt, oauthAt, oauthPct = 34) => pickQuotaSource(
+  { fiveHourPct: 8, fiveHourResetsAtMs: R5, sevenDayPct: oauthPct, sevenDayResetsAtMs: RW7 + 412, fetchedAt: oauthAt },
+  { five_hour: { used_percentage: 8, resets_at: sec(R5), at: cacheAt },
+    seven_day: { used_percentage: 98, resets_at: sec(RW7), ...(sevenAt != null ? { at: sevenAt } : {}) },
+    written_at: cacheAt }, now);
+p = rw(now - 1_000, now - 14 * 3600_000, now - 60_000);
+ok(p.useOauth && p.reason === "rewind", `B10 the measured rewind: a newer OAuth 34% beats a cache 98% accepted earlier, though written_at is newer (got ${p.reason})`);
+p = rw(now - 1_000, undefined, now - 60_000);
+ok(p.useOauth && p.reason === "rewind", "B11 a window with no `at` (written before it existed) counts as old");
+p = rw(now - 1_000, now - 30_000, now - 60_000);
+ok(!p.useOauth && p.reason === "newer", "B12 a cache figure accepted AFTER the OAuth poll is the quota rising since, not a rewind");
+p = rw(now - 1_000, now - 14 * 3600_000, now - 60_000, 98 - REWIND_MIN_POINTS);
+ok(!p.useOauth && p.reason === "newer", "B13 a gap inside REWIND_MIN_POINTS is rounding, not a rewind");
 
 // Structural half: the tick's useOauth must be derived from pickQuotaSource().
 let idx = fs.readFileSync(path.join(import.meta.dirname, "index.mjs"), "utf8");
