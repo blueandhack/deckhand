@@ -433,16 +433,52 @@ func modePaceCheck() {
         eq(gq[0].buckets.map(\.window), ["5h", "weekly"], "with its windows")
         eq(gq[2].buckets.map(\.pct), [3], "Argon has its weekly one only")
         eq(parseGeminiQuota("Bad|5h:x:1;Ok|5h:3:4").map(\.name), ["Ok"], "a malformed bucket is skipped (and its empty group), never read as 0%")
-        // ACCOUNTS (accts=): other Claude logins on this Mac, off the tick line. The host's
-        // half (host/claude-accounts-check.mjs F1) pins the exact string this parses.
-        let acLine: Substring = "5h=10% (resets 30m) qage=1 accts=personal|5h:91:79|7d:40:8650|age:12;work|5h:?:?|7d:0:100|age:? sessions(1)=[{\"id\":\"a\",\"name\":\"x\",\"status\":\"working\",\"title\":\"accts=evil|5h:1:1\"}] via=usb"
-        let ac = parseClaudeAccounts(field(tickFields(acLine), "accts=") ?? "")
+        // ACCOUNTS (accts=): each agent's OTHER accounts on this Mac, off the tick line. The
+        // host's half (host/claude-accounts-check.mjs F1) pins the exact string this parses.
+        let acLine: Substring = "5h=10% (resets 30m) qage=1 accts=claude/c681a991/personal|300:91:79|10080:40:8650|age:12;codex/1f2e3d4c/work|300:?:?|10080:0:100|age:? sessions(1)=[{\"id\":\"a\",\"name\":\"x\",\"status\":\"working\",\"title\":\"accts=claude/a/evil|300:1:1\"}] via=usb"
+        let ac = parseUsageAccounts(field(tickFields(acLine), "accts=") ?? "")
         eq(ac.map(\.label), ["personal", "work"], "accts= yields one account per entry, in order")
-        eq(ac.first, ClaudeAccount(label: "personal", pct5h: 91, reset5h: 79, pct7d: 40, reset7d: 8650, ageSec: 12), "every field of an entry is read")
-        eq(ac.last?.pct5h == nil && ac.last?.pct7d == 0, true, "an unknown window is nil, a measured 0% stays 0")
-        eq(parseClaudeAccounts("gone|5h:?:?|7d:?:?|age:3").isEmpty, true, "an account with no readable window is dropped")
-        eq(parseClaudeAccounts(field(tickFields("5h=1% sessions(1)=[{\"title\":\"accts=evil|5h:1:1\"}] via=usb"), "accts=") ?? "").isEmpty, true,
+        eq(ac.map(\.agent), ["claude", "codex"], "each names its agent")
+        eq(ac.first, UsageAccount(agent: "claude", key: "c681a991", label: "personal",
+                                  windows: [UsageWindow(min: 300, pct: 91, reset: 79), UsageWindow(min: 10080, pct: 40, reset: 8650)],
+                                  ageSec: 12), "every field of an entry is read")
+        eq(ac.last?.window(300)?.pct == nil && ac.last?.window(10080)?.pct == 0, true, "an unknown window is nil, a measured 0% stays 0")
+        eq(parseUsageAccounts("claude/a/gone|300:?:?|10080:?:?|age:3").isEmpty, true, "an account with no readable window is dropped")
+        eq(parseUsageAccounts("personal|5h:91:79|7d:40:8650|age:12").isEmpty, true, "the pre-2026-12-14 form reads as nothing, not as a wrong account")
+        eq(parseUsageAccounts(field(tickFields("5h=1% sessions(1)=[{\"title\":\"accts=claude/a/evil|300:1:1\"}] via=usb"), "accts=") ?? "").isEmpty, true,
            "accts= inside a session title is not read")
+        // Where they show (Agents.swift, AccountPlace): set in the VOLATILE argument domain,
+        // so a check never writes the person's own choices.
+        do {
+            let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
+            var st = HostStatus(); st.running = true; st.pct5h = 10; st.pct7d = 20; st.reset5h = 100; st.reset7d = 5000; st.quotaAgeSec = 1
+            st.accounts = ac
+            UserDefaults.standard.setVolatileDomain(saved.merging(["barOnlyWhenOffline": false, "barShowUsage": true, "barShowCodex": true],
+                                                                  uniquingKeysWith: { $1 }), forName: UserDefaults.argumentDomain)
+            eq(ac.map { $0.shown(.bar) }, [false, false], "another account is NOT beside the icon until chosen")
+            eq(ac.map { $0.shown(.menu) }, [true, true], "and IS in the menu until unchosen (what 0.1.10 did)")
+            eq(barText(barModel(st, tier: .full)).contains("PERS"), false, "so the bar has no column for it")
+            UserDefaults.standard.setVolatileDomain(saved.merging(["barOnlyWhenOffline": false, "barShowUsage": true, "barShowCodex": true,
+                                                                   ac[0].prefKey(.bar): true, ac[1].prefKey(.bar): true],
+                                                                  uniquingKeysWith: { $1 }), forName: UserDefaults.argumentDomain)
+            let bt = barText(barModel(st, tier: .full))
+            eq(bt.contains("[PERS 91%"), true, "chosen beside the icon: its own column, tagged with its label (\(bt))")
+            eq(bt.contains("[CX WORK"), true, "a Codex account's tag says CX")
+            if let main = bt.range(of: "[5h 10%"), let pers = bt.range(of: "[PERS"), let cx = bt.range(of: "[CX WORK") {
+                eq(main.lowerBound < pers.lowerBound && pers.lowerBound < cx.lowerBound, true, "after its agent's own column, Claude's before Codex's")
+            } else { eq(bt, "a bar with [5h 10%, [PERS and [CX WORK", "all three columns are there") }
+            eq(barTooltip(st).contains("PERS (Claude Code account \"personal\") 5h: 91% used"), true, "the tooltip names it in full")
+            UserDefaults.standard.setVolatileDomain(saved.merging(["barOnlyWhenOffline": false, "barShowUsage": false,
+                                                                   ac[0].prefKey(.bar): true], uniquingKeysWith: { $1 }), forName: UserDefaults.argumentDomain)
+            let only = barText(barModel(st, tier: .full))
+            eq(only.contains("[PERS 5h 91%") && !only.contains("[5h 10%"), true,
+               "the default account off and another on: that one alone, labelling its own rows (\(only))")
+            st.deviceConnected = true
+            UserDefaults.standard.setVolatileDomain(saved.merging(["barOnlyWhenOffline": true, ac[0].prefKey(.bar): true],
+                                                                  uniquingKeysWith: { $1 }), forName: UserDefaults.argumentDomain)
+            eq(barText(barModel(st, tier: .full)).contains("PERS"), false, "'only while no device is connected' holds for it too")
+        }
         eq(GeminiGroup.primary(gq)?.name, "Gemini Models", "the bar's group is the most-used Antigravity group (85% here)")
         eq(GeminiGroup.primary(parseGeminiQuota("Gemini_Models|5h:0:300|weekly:0:5287;Claude_and_GPT_models|5h:0:300|weekly:0:10080;Gemini_4_Argon|weekly:35:4381"))?.name,
            "Gemini 4 Argon", "MEASURED 2026-11-11: Gemini Models at 0%, Argon 35% through its week - the bar shows Argon")

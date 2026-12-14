@@ -45,10 +45,15 @@ ok(accountLabel("/Users/x/.claude-abcdefghijklmnopqrstu").length === 16, "L4 cap
 
 // The field.
 const f = formatAccountsField([
-  { label: "personal", fiveHourPct: 12.4, fiveHourResetInMin: 200, sevenDayPct: 30, sevenDayResetInMin: 9000, ageSec: 40 },
-  { label: "work", fiveHourPct: null, fiveHourResetInMin: null, sevenDayPct: 0, sevenDayResetInMin: 100, ageSec: null },
+  { agent: "claude", key: "c681a991", label: "personal", ageSec: 40,
+    windows: [{ min: 300, pct: 12.4, resetMin: 200 }, { min: 10080, pct: 30, resetMin: 9000 }] },
+  { agent: "codex", key: "1f2e3d4c", label: "work", ageSec: null,
+    windows: [{ min: 300, pct: null, resetMin: null }, { min: 10080, pct: 0, resetMin: 100 }] },
 ]);
-ok(f === "personal|5h:12:200|7d:30:9000|age:40;work|5h:?:?|7d:0:100|age:?", `F1 the field's exact shape (got ${f})`);
+ok(f === "claude/c681a991/personal|300:12:200|10080:30:9000|age:40;codex/1f2e3d4c/work|300:?:?|10080:0:100|age:?",
+  `F1 the field's exact shape (got ${f})`);
+const evil = formatAccountsField([{ agent: "Co dex", key: "a/b;c", label: "x|y:z w", windows: [], ageSec: 1 }]);
+ok(evil === "odex/abc/xyzw|age:1", `F3 no field can carry a delimiter (got ${evil})`);
 ok(!/\s/.test(f), "F2 the field holds no whitespace (the menu reads it up to the next space)");
 
 // The tag is the statusLine's tag: same function of the same path. Read out of the
@@ -82,6 +87,12 @@ sok(reads.length === 1 && reads[0] > bcast, `S2 readExtraAccounts() is called on
 sok(/\(extraAccts\.length \? `accts=\$\{formatAccountsField\(extraAccts\)\} ` : ""\)/.test(idx), "S3 the tick line carries accts=formatAccountsField(...)");
 sok(!/\.\.\.\s*extraAccts|extraAccts\s*[,}]\s*$/m.test(idx.slice(0, bcast)), "S4 extraAccts is not spread into anything before the broadcast");
 sok(/setTimeout\(pollExtraAccounts, EXTRA_ACCOUNTS_FIRST_DELAY_MS\)/.test(idx), "S5 the extra-account poller is started");
+const cx = [...idx.matchAll(/\bcodexExtraAccounts\b/g)].map((m) => m.index);
+const extraDecl = idx.indexOf("const extraAccts = [");
+sok(extraDecl > bcast && idx.slice(extraDecl, extraDecl + 400).includes("codexExtraAccounts"),
+  "S6 Codex's other accounts join extraAccts, after the broadcast");
+sok(!cx.some((i) => i > idx.indexOf("async function readUsage") && i < bcast && !idx.slice(i - 200, i).includes("agents.codex) {")),
+  "S7 codexExtraAccounts is not read into the device payload");
 
 if (SELFTEST) {
   if (sfails.length) {
@@ -92,5 +103,5 @@ if (SELFTEST) {
   process.exit(1);
 }
 for (const x of [...fails, ...sfails]) console.error(`FAIL ${x}`);
-console.log(`behaviour: ${pass} passed, ${fails.length} failed; structural: ${5 - sfails.length} passed, ${sfails.length} failed`);
+console.log(`behaviour: ${pass} passed, ${fails.length} failed; structural: ${7 - sfails.length} passed, ${sfails.length} failed`);
 process.exit(fails.length || sfails.length ? 1 : 0);

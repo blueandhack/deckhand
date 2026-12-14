@@ -13,9 +13,37 @@
 // A disagreement is NOT another account when OAuth's own window has already reset and the
 // cache's is later: that is the window rolling over between polls, and the cache is right.
 
+//
+// AND A WINDOW CAN GO DOWN. Measured 2026-12-13: the week went 98% -> 0% at ~09:30Z with
+// its resets_at unchanged, and the statusLine cache - whose rule was "within a window
+// usage only rises" - held 98% while OAuth read 26-34%. Its written_at kept moving with
+// the 5h window, so "newer" kept choosing it, and the tick flipped 34% <-> 98% for
+// fourteen hours. The statusLine now accepts a lower reading from a session whose own
+// reading moved, but the host checks too: if OAuth was fetched AFTER the cache last
+// accepted a window (that window's own `at`; absent in a file written before 0.1.11,
+// which counts as old) and reads it LOWER, the cache missed a reset and OAuth wins.
+
 // Two resets_at this close are one window (the server's timestamp carries ms jitter;
 // the statusLine's is whole seconds). Same figure as SAME_WINDOW_SLACK_SEC there.
 export const SAME_WINDOW_SLACK_MS = 300_000;
+
+// A cache figure this far above a NEWER OAuth reading of the same window is a reset the
+// cache missed. One point is the rounding between the two (OAuth's utilization is a
+// float; the statusLine's used_percentage is not promised to be).
+export const REWIND_MIN_POINTS = 1;
+
+function sameWindow(oauthResetMs, cacheResetMs) {
+  return !!oauthResetMs && !!cacheResetMs && Math.abs(oauthResetMs - cacheResetMs) <= SAME_WINDOW_SLACK_MS;
+}
+
+// Did the cache miss this window going DOWN? Only a same-window comparison counts, and
+// only against an OAuth reading taken after the cache last accepted the window.
+function missedRewind(oauthPct, oauthResetMs, fetchedAt, held) {
+  if (typeof oauthPct !== "number" || typeof held?.used_percentage !== "number") return false;
+  if (!sameWindow(oauthResetMs, held.resets_at ? held.resets_at * 1000 : null)) return false;
+  if ((fetchedAt ?? 0) <= (held.at ?? 0)) return false;
+  return held.used_percentage - oauthPct > REWIND_MIN_POINTS;
+}
 
 function windowAgrees(oauthResetMs, cacheResetMs, nowMs) {
   if (!oauthResetMs || !cacheResetMs) return true;   // nothing to compare
@@ -26,7 +54,10 @@ function windowAgrees(oauthResetMs, cacheResetMs, nowMs) {
 
 // oauth: { fiveHourResetsAtMs, sevenDayResetsAtMs, fetchedAt } or null
 // cache: the statusLine file: { five_hour: { resets_at (s) }, seven_day: {...}, written_at }
-// Returns { useOauth, reason }; reason is "newer", "no-oauth", "no-cache" or "other-account".
+// cache windows may carry `at` (ms): when the statusLine last accepted that window.
+// oauth may carry fiveHourPct / sevenDayPct, for the missed-rewind check.
+// Returns { useOauth, reason }; reason is "newer", "no-oauth", "no-cache",
+// "other-account" or "rewind" (the cache holds a figure a newer OAuth poll contradicts).
 export function pickQuotaSource(oauth, cache, nowMs = Date.now()) {
   if (!oauth) return { useOauth: false, reason: "no-oauth" };
   const cacheAt = cache?.written_at ?? 0;
@@ -35,5 +66,8 @@ export function pickQuotaSource(oauth, cache, nowMs = Date.now()) {
   const c7 = cache.seven_day?.resets_at ? cache.seven_day.resets_at * 1000 : null;
   if (!windowAgrees(oauth.fiveHourResetsAtMs, c5, nowMs) || !windowAgrees(oauth.sevenDayResetsAtMs, c7, nowMs))
     return { useOauth: true, reason: "other-account" };
+  if (missedRewind(oauth.fiveHourPct, oauth.fiveHourResetsAtMs, oauth.fetchedAt, cache.five_hour) ||
+      missedRewind(oauth.sevenDayPct, oauth.sevenDayResetsAtMs, oauth.fetchedAt, cache.seven_day))
+    return { useOauth: true, reason: "rewind" };
   return { useOauth: (oauth.fetchedAt ?? 0) >= cacheAt, reason: "newer" };
 }

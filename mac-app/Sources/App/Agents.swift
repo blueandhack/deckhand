@@ -72,3 +72,33 @@ enum AgentSwitch: String, CaseIterable {
         }
     }
 }
+
+// MARK: - Per account: which of an agent's accounts show, and where
+//
+// Asked for 2026-12-14: "if they have multiple codex, claude code or agy accounts, let
+// the user pick which to show, in the menu bar or the drop-down". Each agent's MAIN
+// account (the default Claude config dir, the signed-in Codex account) keeps the two
+// switches above - Beside the icon is its BarPref, In the menu its menuKey - so nothing
+// a person had already chosen moves. Every OTHER account (`accts=`, UsageAccount) gets
+// its own pair, stored under its stable key:
+//   acctBar.<agent>.<key>    beside the icon   default OFF - a second column appearing on
+//                                              its own would crowd a bar that was fine
+//   acctMenu.<agent>.<key>   in the menu       default ON  - what 0.1.10 already did
+// Mac-side only, like the other two: the host publishes every account regardless, and
+// the display is not affected (it has one account per link; see usage-tab.md).
+
+enum AccountPlace: String {
+    case bar = "acctBar", menu = "acctMenu"
+    var defaultOn: Bool { self == .menu }
+}
+
+extension UsageAccount {
+    func prefKey(_ place: AccountPlace) -> String { "\(place.rawValue).\(agent).\(key)" }
+    /// `bool(forKey:)` once the key exists, so a value given on the command line
+    /// (`-acctBar.claude.c681a991 YES`, which arrives as a STRING) reads as a person
+    /// would expect - `as? Bool` silently took it for "not set".
+    func shown(_ place: AccountPlace) -> Bool {
+        UserDefaults.standard.object(forKey: prefKey(place)) == nil
+            ? place.defaultOn : UserDefaults.standard.bool(forKey: prefKey(place))
+    }
+}

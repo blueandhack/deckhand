@@ -199,21 +199,57 @@ struct AgentsPane: View {
         }
     }
 
+    /// What each agent's MAIN account is called once another one is listed beside it.
+    func mainName(_ a: AgentSwitch) -> String {
+        switch a {
+        case .claude: return "default (~/.claude)"
+        case .codex: return "signed in (~/.codex)"
+        case .antigravity: return "Antigravity"
+        }
+    }
+    func accountDetail(_ x: UsageAccount) -> String {
+        if x.agent == "claude" { return "Its own config dir (CLAUDE_CONFIG_DIR), with its own login." }
+        return x.label.hasPrefix("acct-")
+            ? "A Codex account that is not signed in now: its last reading, until its windows reset."
+            : "The account signed in to ~/.codex-\(x.label) (CODEX_HOME)."
+    }
+
     var body: some View {
         Form {
             ForEach(AgentSwitch.allCases, id: \.self) { a in
                 let on = m.agentsOn[a] ?? true
+                let others = m.s.accounts.filter { $0.agent == a.rawValue }
                 Section {
                     DescribedToggle(title: "On", detail: detail(a),
                                     isOn: Binding(get: { on }, set: { m.app?.setAgent(a, on: $0) }))
-                    DescribedToggle(title: "Usage beside the icon", detail: usageDetail(a),
-                                    isOn: Binding(get: { m.prefs[a.barPref] ?? a.barPref.on },
-                                                  set: { m.app?.setBarPref(a.barPref, $0) }))
-                        .disabled(!on)
-                    DescribedToggle(title: "Usage in the menu", detail: "Its rows in the menu that drops down from the icon.",
-                                    isOn: Binding(get: { m.agentsInMenu[a] ?? true },
-                                                  set: { m.app?.setAgentInMenu(a, $0) }))
-                        .disabled(!on)
+                    if others.isEmpty {
+                        DescribedToggle(title: "Usage beside the icon", detail: usageDetail(a),
+                                        isOn: Binding(get: { m.prefs[a.barPref] ?? a.barPref.on },
+                                                      set: { m.app?.setBarPref(a.barPref, $0) }))
+                            .disabled(!on)
+                        DescribedToggle(title: "Usage in the menu", detail: "Its rows in the menu that drops down from the icon.",
+                                        isOn: Binding(get: { m.agentsInMenu[a] ?? true },
+                                                      set: { m.app?.setAgentInMenu(a, $0) }))
+                            .disabled(!on)
+                    } else {
+                        // More than one account: a row each, the main one first. Its two
+                        // boxes ARE the switches above (the same stored choices), so
+                        // nothing chosen before another account appeared changes.
+                        AccountRow(name: mainName(a), detail: usageDetail(a),
+                                   bar: Binding(get: { m.prefs[a.barPref] ?? a.barPref.on },
+                                                set: { m.app?.setBarPref(a.barPref, $0) }),
+                                   menu: Binding(get: { m.agentsInMenu[a] ?? true },
+                                                 set: { m.app?.setAgentInMenu(a, $0) }))
+                            .disabled(!on)
+                        ForEach(others, id: \.key) { x in
+                            AccountRow(name: x.label, detail: accountDetail(x),
+                                       bar: Binding(get: { m.accountPrefs[x.prefKey(.bar)] ?? x.shown(.bar) },
+                                                    set: { m.app?.setAccountShown(x, .bar, $0) }),
+                                       menu: Binding(get: { m.accountPrefs[x.prefKey(.menu)] ?? x.shown(.menu) },
+                                                     set: { m.app?.setAccountShown(x, .menu, $0) }))
+                                .disabled(!on)
+                        }
+                    }
                 } header: {
                     Text(a.title)
                 } footer: {
@@ -221,11 +257,41 @@ struct AgentsPane: View {
                         Text("Off: Deckhand does not read \(a.title) at all, and shows nothing of it in the menu bar, the menu or on the display.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    } else if !others.isEmpty {
+                        Text("Other accounts show on this Mac only. The display shows each Mac's \(a == .claude ? "default" : "signed-in") account."
+                             + (others.count > MAX_EXTRA_ACCOUNTS ? " At most \(MAX_EXTRA_ACCOUNTS) other accounts fit in the menu and beside the icon." : ""))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if a == .antigravity {
+                        Text("Antigravity's usage is the account its app or the agy CLI is signed in to. Deckhand cannot tell a second Antigravity account apart, so there is none to pick.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// One account of an agent with more than one: its name and what it is, then where its
+/// usage shows - beside the icon, in the menu.
+struct AccountRow: View {
+    let name: String
+    let detail: String
+    let bar: Binding<Bool>
+    let menu: Binding<Bool>
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Toggle("Beside the icon", isOn: bar).toggleStyle(.checkbox)
+            Toggle("In the menu", isOn: menu).toggleStyle(.checkbox)
+        }
     }
 }
 

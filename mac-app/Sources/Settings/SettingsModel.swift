@@ -73,6 +73,8 @@ final class SettingsModel: ObservableObject {
     // from UserDefaults; Beside the icon is `prefs` above.
     @Published var agentsOn: [AgentSwitch: Bool] = [:]
     @Published var agentsInMenu: [AgentSwitch: Bool] = [:]
+    // Per OTHER account (AccountPlace): its two choices, keyed by UsageAccount.prefKey.
+    @Published var accountPrefs: [String: Bool] = [:]
     @Published var sound = ""
     @Published var colourful = true
     // The bar's size: the choice, what Automatic resolved to, and why.
@@ -88,6 +90,9 @@ final class SettingsModel: ObservableObject {
         let file = AgentSwitch.readFile()
         agentsOn = Dictionary(uniqueKeysWithValues: AgentSwitch.allCases.map { ($0, file[$0] ?? true) })
         agentsInMenu = Dictionary(uniqueKeysWithValues: AgentSwitch.allCases.map { ($0, $0.inMenu) })
+        var ap: [String: Bool] = [:]
+        for x in s.accounts { for p in [AccountPlace.bar, .menu] { ap[x.prefKey(p)] = x.shown(p) } }
+        accountPrefs = ap
         sound = askSoundName
         colourful = colourfulIcon
         barSize = BarSize.current

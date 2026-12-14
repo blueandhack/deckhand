@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs/promises";
-import { createWriteStream, createReadStream, renameSync, statSync, appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, unlinkSync } from "node:fs";
+import { createWriteStream, createReadStream, renameSync, statSync, appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, unlinkSync, readdirSync } from "node:fs";
 import readline from "node:readline";
 import crypto from "node:crypto";
 import { SerialPort } from "serialport";
@@ -41,6 +41,7 @@ import { macTag, resolveMacTag } from "./host-tag.mjs";
 import { accountKey } from "./account-id.mjs";
 import { pickQuotaSource } from "./quota-source.mjs";
 import { discoverConfigDirs, formatAccountsField } from "./claude-accounts.mjs";
+import { splitCodexAccounts } from "./codex-accounts.mjs";
 import { toAscii, deviceText } from "./to-ascii.mjs";
 import { askChips } from "./ask-chips.mjs";
 import { fitPayload } from "./wire-fit.mjs";
@@ -937,6 +938,7 @@ function quotaWindow(pct, resetsAtMs) {
 // ---------- OAuth usage polling ----------
 let oauthUsage = null; // last successful fetch, plus fetchedAt
 let quotaCacheForeignLogged = false; // edge-logged, see pickQuotaSource()
+let quotaCacheRewindLogged = false;  // the same, for reason "rewind"
 try {
   oauthUsage = JSON.parse(await fs.readFile(OAUTH_CACHE_FILE, "utf8"));
 } catch {
@@ -1346,10 +1348,15 @@ async function readExtraAccounts() {
     const seven = useOauth
       ? quotaWindow(e.usage.sevenDayPct, e.usage.sevenDayResetsAtMs)
       : quotaWindow(cache.seven_day?.used_percentage, cache.seven_day?.resets_at ? cache.seven_day.resets_at * 1000 : null);
+    if (five.pct == null && seven.pct == null) continue;
     out.push({
+      agent: "claude",
+      key: e.tag,
       label: e.label,
-      fiveHourPct: five.pct, fiveHourResetInMin: five.resetInMin,
-      sevenDayPct: seven.pct, sevenDayResetInMin: seven.resetInMin,
+      windows: [
+        { min: 300, pct: five.pct, resetMin: five.resetInMin },
+        { min: 10080, pct: seven.pct, resetMin: seven.resetInMin },
+      ],
       ageSec: at ? Math.round((Date.now() - at) / 1000) : null,
     });
   }
@@ -1536,9 +1543,9 @@ const CODEX_SESSIONS_DIR = path.join(CODEX_DIR, "sessions");
 // use) so it happens every tick rather than being cached into staleness. An earlier
 // version cached id->path lookups INCLUDING misses, which permanently hid any thread
 // whose rollout did not exist yet at first look.
-async function codexRolloutFiles() {
+async function codexRolloutFiles(sessionsDir = CODEX_SESSIONS_DIR) {
   const out = [];
-  const stack = [CODEX_SESSIONS_DIR];
+  const stack = [sessionsDir];
   while (stack.length) {
     const dir = stack.pop();
     let entries;
@@ -1599,6 +1606,8 @@ async function readCodexRollout(file) {
         const p = d.payload && typeof d.payload === "object" ? d.payload : {};
         if (d.type === "session_meta") {
           out.cwd = p.cwd || out.cwd;
+          // Which account wrote this thread (codex-accounts.mjs). Never logged.
+          if (typeof p.creator_account_id === "string") out.account = p.creator_account_id;
           out.threadSource = p.thread_source || out.threadSource;
         } else if (d.type === "turn_context") {
           if (p.cwd) out.cwd = p.cwd; // later turns win: this is the LIVE cwd
@@ -1624,7 +1633,57 @@ async function readCodexRollout(file) {
 // Latest rate_limits seen from any Codex thread. Kept across ticks because a thread
 // that has gone quiet still holds the newest number we ever saw - and unlike the
 // Claude side there is no endpoint to ask, so the rollouts are the only source.
+// It is the SIGNED-IN account's reading: see codex-accounts.mjs for why "the newest
+// reading of any rollout" stopped being the rule (2026-12-14).
 let codexRateLimits = null;
+// Per account (creator_account_id, "" when a rollout names none): its newest reading,
+// { rl, at }. Kept across ticks for the same reason as codexRateLimits.
+let codexReadings = new Map();
+// Every account other than the signed-in one, for the menu bar app's accts= field.
+let codexExtraAccounts = [];
+
+// Other Codex homes (`CODEX_HOME=~/.codex-work codex`): every `~/.codex-*` directory
+// holding an auth.json, or DECKHAND_CODEX_HOMES (colon-separated, `~` allowed) when set.
+// Read for their accounts' usage only - their threads are not session rows.
+function codexHomes() {
+  const env = process.env.DECKHAND_CODEX_HOMES;
+  const expand = (d) => path.resolve(d.replace(/^~(?=$|\/)/, os.homedir()));
+  let dirs;
+  if (env != null) dirs = env.split(":").filter(Boolean).map(expand);
+  else {
+    try {
+      dirs = readdirSyncSafe(os.homedir())
+        .filter((n) => n.startsWith(".codex-"))
+        .map((n) => path.join(os.homedir(), n))
+        .filter((d) => existsSync(path.join(d, "auth.json")));
+    } catch { dirs = []; }
+  }
+  return dirs.filter((d) => d !== CODEX_DIR);
+}
+function readdirSyncSafe(dir) {
+  try { return readdirSync(dir); } catch { return []; }
+}
+// auth.json's tokens.account_id - the account signed in to that Codex home now. Only
+// that one field is kept; the file's tokens are never held or logged. Re-read when the
+// file's mtime moves (a /login), otherwise cached.
+const codexAuthCache = new Map();
+function codexSignedInAccount(home) {
+  const file = path.join(home, "auth.json");
+  let mtimeMs;
+  try { mtimeMs = statSync(file).mtimeMs; } catch { codexAuthCache.delete(file); return null; }
+  const hit = codexAuthCache.get(file);
+  if (hit && hit.mtimeMs === mtimeMs) return hit.account;
+  let account = null;
+  try {
+    const id = JSON.parse(readFileSync(file, "utf8"))?.tokens?.account_id;
+    if (typeof id === "string" && id) account = id;
+  } catch {}
+  codexAuthCache.set(file, { mtimeMs, account });
+  return account;
+}
+// A rollout from another home is read only while one of its windows could still be
+// live: no Codex window is longer than a week.
+const CODEX_OTHER_HOME_MAX_AGE_MS = 8 * 24 * 3600 * 1000;
 
 // file -> { mtimeMs, size, roll }: the parsed head+tail of each rollout, from the last
 // walk. Every 5s tick used to re-read all of them - 35 rollouts on this Mac, 32 of them
@@ -1646,17 +1705,38 @@ async function readCodexSessions() {
 
   const out = [];
   const seen = new Map();
-  for (const f of files) {
-    // Reused while the file is byte-for-byte the size and mtime it was: a rollout is
-    // append-only, so either moves on any write. See codexRollCache.
+  // Reused while the file is byte-for-byte the size and mtime it was: a rollout is
+  // append-only, so either moves on any write. See codexRollCache.
+  const rollOf = async (f) => {
     const hit = codexRollCache.get(f.file);
     const roll =
       hit && hit.mtimeMs === f.mtimeMs && hit.size === f.size ? hit.roll : await readCodexRollout(f.file);
-    if (!roll) continue;
-    seen.set(f.file, { mtimeMs: f.mtimeMs, size: f.size, roll });
-    if (roll.rateLimits && (!codexRateLimits || f.mtimeMs >= codexRateLimits.at)) {
-      codexRateLimits = { ...roll.rateLimits, at: f.mtimeMs };
+    if (roll) seen.set(f.file, { mtimeMs: f.mtimeMs, size: f.size, roll });
+    return roll;
+  };
+  const note = (roll, at) => {
+    if (!roll.rateLimits) return;
+    const id = roll.account ?? "";
+    const held = codexReadings.get(id);
+    if (!held || at >= held.at) codexReadings.set(id, { rl: roll.rateLimits, at });
+  };
+  // The other homes first: their readings only, never a session row.
+  const labels = new Map();
+  for (const home of codexHomes()) {
+    const acct = codexSignedInAccount(home);
+    if (acct) labels.set(acct, path.basename(home).replace(/^\.codex-/, "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16) || "codex");
+    let homeFiles = [];
+    try { homeFiles = await codexRolloutFiles(path.join(home, "sessions")); } catch {}
+    for (const f of homeFiles) {
+      if (Date.now() - f.mtimeMs > CODEX_OTHER_HOME_MAX_AGE_MS) continue;
+      const roll = await rollOf(f);
+      if (roll) note(roll, f.mtimeMs);
     }
+  }
+  for (const f of files) {
+    const roll = await rollOf(f);
+    if (!roll) continue;
+    note(roll, f.mtimeMs);
     if (Date.now() - f.mtimeMs > SESSION_STALE_MS) continue;
     // Subagent threads are Codex talking to itself (auto-review, guardian). They are
     // not something a person is waiting on, and they would crowd the 6-row list.
@@ -1680,6 +1760,9 @@ async function readCodexSessions() {
     });
   }
   codexRollCache = seen; // only files that still exist, so the cache cannot outgrow the walk
+  const split = splitCodexAccounts({ readings: codexReadings, mainAccount: codexSignedInAccount(CODEX_DIR), labels });
+  codexRateLimits = split.main ? { ...split.main.rl, at: split.main.at } : null;
+  codexExtraAccounts = split.extras;
   return out;
 }
 
@@ -3036,7 +3119,7 @@ function noteAgents(agents) {
   if (sig === agentsSeen) return;
   if (agentsSeen !== null || sig) console.log(sig ? `Agents: OFF - ${sig} (not read, not shown).` : "Agents: all on.");
   agentsSeen = sig;
-  if (!agents.codex) { codexRateLimits = null; codexRollCache = new Map(); }
+  if (!agents.codex) { codexRateLimits = null; codexRollCache = new Map(); codexReadings = new Map(); codexExtraAccounts = []; }
   // The ask stamps too, so switching it back on asks at once instead of waiting out
   // the minute (or the CLI's five) since the last ask before it was switched off.
   // Measured: without this, usage stayed absent for every tick of a 25s window after.
@@ -3103,6 +3186,12 @@ async function readUsage() {
     console.error(quotaCacheForeignLogged
       ? "Quota: the statusLine cache's windows are not the signed-in account's (a session on another account's token) - using OAuth."
       : "Quota: the statusLine cache agrees with the signed-in account again.");
+  }
+  if ((pick.reason === "rewind") !== quotaCacheRewindLogged) {
+    quotaCacheRewindLogged = pick.reason === "rewind";
+    console.error(quotaCacheRewindLogged
+      ? `Quota: the statusLine cache holds a higher figure than a newer OAuth poll in the same window (5h ${fiveHour?.used_percentage}% vs ${oauthUsage?.fiveHourPct}%, 7d ${sevenDay?.used_percentage}% vs ${oauthUsage?.sevenDayPct}%) - usage went down and the cache missed it; using OAuth.`
+      : "Quota: the statusLine cache no longer contradicts OAuth.");
   }
   const useOauth = agents.claude && pick.useOauth;
   const quotaAt = useOauth ? oauthAt : cacheAt;
@@ -6491,7 +6580,12 @@ async function tick(generation = tickGeneration) {
     // adding board 1 adds one more LINK, not a second copy to anybody.
     await track("broadcast", broadcastToDevices(line));
     // Read AFTER the broadcast and kept off `usage`: these never reach the device.
-    const extraAccts = agentSwitches().claude ? await track("readExtraAccounts", readExtraAccounts()) : [];
+    // Every agent's accounts other than its main one (claude-accounts.mjs's format),
+    // for the menu bar app's per-account choices. Codex's are read by readCodexSessions().
+    const extraAccts = [
+      ...(agentSwitches().claude ? await track("readExtraAccounts", readExtraAccounts()) : []),
+      ...(agentSwitches().codex ? codexExtraAccounts : []),
+    ];
     console.log(
       `5h=${usage.fiveHourPct ?? "?"}% (resets ${usage.fiveHourResetInMin ?? "?"}m) ` +
         `7d=${usage.sevenDayPct ?? "?"}% (resets ${usage.sevenDayResetInMin ?? "?"}m) ` +
