@@ -423,6 +423,7 @@ node host/{codex-refresh,line-address,session-lookup}-check.mjs
 node host/quota-source-check.mjs                        # a statusLine cache on another account's token, or one that missed a reset, never beats OAuth
 node host/claude-accounts-check.mjs                     # other Claude accounts on this Mac (CLAUDE_CONFIG_DIR): menu only, never the device
 node host/codex-accounts-check.mjs                      # the Codex figure is the signed-in account's; other Codex accounts reach the menu bar only
+node host/display-mode-check.mjs                        # software-only mode ({"display":false}): no USB port opened, Bluetooth never started
 node host/gemini-sessions-check.mjs                     # Antigravity rows on the device, and the field-by-field merge
 node host/gemini-quota-check.mjs                        # Antigravity usage: the app's local server, or `agy -p /usage`
 node host/session-inbox-check.mjs                       # the inbox frame, over a stand-in socket

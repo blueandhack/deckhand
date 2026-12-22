@@ -165,6 +165,9 @@ const console = {
 };
 
 const BAUD_RATE = 115200;
+// Software-only mode (host/display-mode.mjs) is OFF here: this harness is about boards.
+// display-mode-check.mjs owns the guard itself.
+const SOFTWARE_ONLY = false;
 function onAudioFrame() {}
 const __deviceLines = [];
 async function handleDeviceLine(line, via) { __deviceLines.push({ line, via }); }

@@ -53,6 +53,7 @@ import { classifyStall, stallMessage, makeAwaitTracker, describePending } from "
 import { pickTokens } from "./ccusage.mjs";
 import { makeClaudeTokens } from "./claude-tokens.mjs";
 import { makeAgentSwitches, agentOf, describeOff } from "./agents.mjs";
+import { readSoftwareOnly, DISPLAY_FILE, SOFTWARE_ONLY_PAIR_REFUSAL } from "./display-mode.mjs";
 import { sessionFate, pidAlive, socketPid } from "./session-liveness.mjs";
 // The wireless-pairing derivations. Pure functions with no I/O and no clock,
 // pinned byte for byte against pairing.ino by pair-crypto-check.mjs - do not
@@ -3113,6 +3114,9 @@ function geminiQuotaLine() {
 // what was cached for it, so nothing it measured lingers - and turning it back on
 // re-reads from scratch rather than resurfacing an hours-old figure as current.
 const agentSwitches = makeAgentSwitches();
+// SOFTWARE ONLY (host/display-mode.mjs): no display, so no USB port is opened and
+// Bluetooth is never started. Read ONCE here - the app restarts the host to change it.
+const SOFTWARE_ONLY = readSoftwareOnly();
 let agentsSeen = null;
 function noteAgents(agents) {
   const sig = describeOff(agents);
@@ -5118,6 +5122,7 @@ async function listUsbCandidates() {
 
 let lastUsbScanSig = "";
 async function scanUsbPorts() {
+  if (SOFTWARE_ONLY) return;   // display-mode.mjs: no port is ever listed or opened
   let candidates = [];
   try {
     candidates = await listUsbCandidates();
@@ -5431,6 +5436,9 @@ async function rescanBle(why) {
 // BLE advertisement packet alongside anything else, so a UUID-filtered scan
 // can miss the ESP32 entirely. Matching by local name is more reliable.
 function startBleScan() {
+  // A scan initialises noble, which is the Bluetooth this mode promises never to
+  // touch. Every caller (a device switch, a forget, a teardown) funnels through here.
+  if (SOFTWARE_ONLY) return;
   console.log("BLE: scanning for Deckhand...");
   noble.startScanningAsync([], false).catch((err) => {
     console.error("BLE: scan failed to start:", err.message);
@@ -6461,6 +6469,9 @@ async function tick(generation = tickGeneration) {
             // and removeOwnHeartbeat() deletes the file only while it is still ours.
             pid: process.pid,
             ble: bleAdapterState,
+            // Which mode THIS process started in (display-mode.mjs). The app compares
+            // it with the file to tell a pending switch from an applied one.
+            softwareOnly: SOFTWARE_ONLY,
             // `device` = who we're actually talking to (falls back to the choice);
             // `devices`/`selected` let the menu bar render the picker without ever
             // reading the secrets file.
@@ -6708,6 +6719,15 @@ setInterval(async () => {
     // bare `catch {}` meaning "no trigger file waiting" - anything a pairing
     // handler threw would vanish into it, and a pairing that silently stops is
     // exactly the outcome this feature must not have.
+    // Software-only mode never started noble, so a pairing command would ask an
+    // adapter nobody initialised. Refused BY NAME, into the pairing block too, so
+    // the Pair window says why rather than waiting on a scan that never runs.
+    if (SOFTWARE_ONLY && (command === "PAIRSCAN" || command.startsWith("PAIRSTART"))) {
+      pairState = "failed";
+      pairError = SOFTWARE_ONLY_PAIR_REFUSAL;
+      console.error(`Pair: ${command.split(" ")[0]} refused - ${SOFTWARE_ONLY_PAIR_REFUSAL}`);
+      return;
+    }
     if (command === "PAIRSCAN") return pairCommand("PAIRSCAN", () => pairScanStart());
     if (command === "PAIRSTART" || command.startsWith("PAIRSTART "))
       return pairCommand("PAIRSTART", () => pairStart(command.slice(9).trim()));
@@ -6831,8 +6851,16 @@ console.log(
     ? "Prompts: answerable on the device AND on the Mac (first answer wins)."
     : "Prompts: mirror only (shown on the device, decided on the Mac)."
 );
-connectUsb();
-startBle();
+if (SOFTWARE_ONLY) {
+  console.log(
+    `Mode: software only (${DISPLAY_FILE} says {"display":false}) - no USB port is opened and ` +
+      `Bluetooth is not started. Sessions, usage and the menu bar run as usual. ` +
+      `Settings > General > "I have a Deckhand display" turns the display back on.`
+  );
+} else {
+  connectUsb();
+  startBle();
+}
 // Kick the poller; it self-throttles on the persisted back-off AND last-attempt
 // state, so a restart never bursts the endpoint's rate limiter even with a
 // stale cache - no need to compute a startup delay here anymore.

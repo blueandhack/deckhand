@@ -472,3 +472,41 @@ func modeAgentsPreview() {
     }
     exit(0)
 }
+
+/// `--general-preview <dir> [--dark]`: Settings > General and Settings > Devices rendered
+/// offscreen, with a display expected and in software-only mode (DisplayMode). The mode
+/// is set on the MODEL only - ~/.claude/deckhand-display.json, which the host reads, is
+/// never written by a preview.
+func modeGeneralPreview() {
+    guard let i = CommandLine.arguments.firstIndex(of: "--general-preview"),
+          CommandLine.arguments.count > i + 1 else { return }
+    let dir = CommandLine.arguments[i + 1]
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let dark = CommandLine.arguments.contains("--dark")
+    app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    NSAppearance.current = app.appearance
+    let model = SettingsModel()
+    model.pull(readStatus(), bar: nil)
+    for soft in [false, true] {
+        model.s.softwareOnly = soft
+        let panes: [(String, AnyView)] = [("general", AnyView(GeneralPane(m: model))), ("devices", AnyView(DevicesPane(m: model)))]
+        for (pane, view) in panes {
+            let h: CGFloat = 760
+            let host = NSHostingView(rootView: view.frame(width: SETTINGS_W, height: h))
+            host.appearance = app.appearance
+            host.frame = NSRect(x: 0, y: 0, width: SETTINGS_W, height: h)
+            let win = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.appearance = app.appearance
+            win.contentView = host
+            host.layoutSubtreeIfNeeded()
+            win.display()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let out = (dir as NSString).appendingPathComponent("\(pane)-\(soft ? "software-only" : "display")\(dark ? "-dark" : "").png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+            print("== \(pane) \(soft ? "software only" : "display"): \(out)")
+        }
+    }
+    exit(0)
+}

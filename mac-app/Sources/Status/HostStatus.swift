@@ -25,6 +25,11 @@ struct HostStatus {
     /// changes - "running" alone cannot tell the new host from the old one.
     var pid: Int? = nil
     var deviceConnected = false
+    /// Software-only mode (DisplayMode): what the person CHOSE, from the file, and what
+    /// the running host STARTED IN, from its heartbeat (nil from a host older than the
+    /// mode, or none running). They differ only between a change and its restart.
+    var softwareOnly = false
+    var hostSoftwareOnly: Bool? = nil
     // Quota as NUMBERS, where this used to keep one pre-formatted string. The
     // menu now draws a bar and a humanised reset time, and neither can be
     // recovered from "13%" after the fact.
@@ -127,6 +132,7 @@ func tail(_ path: String, _ maxBytes: Int) -> String? {
 
 func readStatus() -> HostStatus {
     var s = HostStatus()
+    s.softwareOnly = DisplayMode.softwareOnly
     if let attrs = try? FileManager.default.attributesOfItem(atPath: heartbeatPath),
        let m = attrs[.modificationDate] as? Date, Date().timeIntervalSince(m) < 12 {
         s.running = true
@@ -144,6 +150,7 @@ func readStatus() -> HostStatus {
             s.macTagSource = (obj["macTagSource"] as? String) ?? ""
             s.macTagAuto = (obj["macTagAuto"] as? String) ?? ""
             s.ble = obj["ble"] as? String
+            s.hostSoftwareOnly = obj["softwareOnly"] as? Bool
             for l in (obj["links"] as? [[String: Any]]) ?? [] {
                 if let id = l["link"] as? String { s.links.append((id, (l["device"] as? String) ?? "")) }
             }

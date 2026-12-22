@@ -510,6 +510,37 @@ func modePaceCheck() {
             print("note: Antigravity bar checks skipped - Antigravity usage is switched off")
         }
 
+        // SOFTWARE ONLY (DisplayMode): no display is expected, so nothing waits for one.
+        // The mode is set in the VOLATILE argument domain - DisplayMode.softwareOnly reads
+        // it ahead of the file - so a check never writes the file a running host reads.
+        do {
+            let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
+            var st = HostStatus(); st.running = true
+            eq(barBoatStyle(st), .outline, "with a display expected and none connected, the boat is hollow")
+            st.softwareOnly = true
+            eq(barBoatStyle(st), .solid, "software only and running: the boat is solid - nothing is missing")
+            st.running = false
+            eq(barBoatStyle(st), .outline, "software only and stopped: hollow, as any stopped host")
+            for soft in [true, false] {
+                UserDefaults.standard.setVolatileDomain(saved.merging(["softwareOnly": soft], uniquingKeysWith: { $1 }),
+                                                        forName: UserDefaults.argumentDomain)
+                eq(DisplayMode.softwareOnly, soft, "the argument domain decides the mode for a check (\(soft))")
+                let d = AppDelegate()
+                d.dryRun = true
+                _ = d.buildMenu()
+                d.refresh()
+                let head = d.statusLine.attributedTitle?.string ?? "", detail = d.deviceLine.attributedTitle?.string ?? ""
+                if soft {
+                    eq(head.contains("Waiting") || detail.contains("Plug"), false,
+                       "software only: the menu never asks for a display (\(head) / \(detail.trimmingCharacters(in: .whitespaces)))")
+                    eq(d.pairItem.isHidden, true, "software only: no Pair New Device row")
+                } else {
+                    eq(d.pairItem.isHidden, false, "with a display: the Pair New Device row is there")
+                }
+            }
+        }
+
         print(failed == 0 ? "pace: all \(ran) checks passed" : "pace: \(failed) of \(ran) FAILED")
         exit(failed == 0 ? 0 : 1)
     }

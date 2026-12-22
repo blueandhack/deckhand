@@ -9,6 +9,13 @@ Index: [`docs/README.md`](../README.md). The rules an agent must not miss stay i
 
 ---
 
+- **SOFTWARE ONLY TURNS BOTH TRANSPORTS OFF, AT STARTUP** (2026-12-21). With
+  `~/.claude/deckhand-display.json` saying `{"display":false}` (`host/display-mode.mjs`), the host
+  logs `Mode: software only ...` and never calls `connectUsb()` or `startBle()`; `scanUsbPorts()`
+  and `startBleScan()` also return at once, so a device switch or forget cannot start noble by the
+  back door, and PAIRSCAN/PAIRSTART are refused by name. Read once - the app restarts the host to
+  change it - and reported as `softwareOnly` in the heartbeat. Everything else (sessions, usage,
+  hooks, the trigger file) runs unchanged. See [`menu-bar.md`](menu-bar.md), "Software only".
 - **THE HOST DRIVES EVERY BOARD ON THE DESK, NOT THE FIRST ONE.** `findUsbPort()` used
   `.find()` and returned the first port `SerialPort.list()` matched. That was invisible for
   as long as there was one board; with two cabled it drove whichever the OS enumerated
