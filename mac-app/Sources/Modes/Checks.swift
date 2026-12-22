@@ -541,6 +541,28 @@ func modePaceCheck() {
             }
         }
 
+        // A SHORT SILENCE DOES NOT MOVE THE BAR (StatusHold).
+        do {
+            var up = HostStatus(); up.running = true; up.hasTick = true; up.pid = 1
+            up.pct5h = 10; up.pct7d = 20; up.quotaAgeSec = 1
+            let bar = { (s: HostStatus) in barText(barModel(s, tier: .full)) + "\(barBoatStyle(s))" }
+            let down = HostStatus()
+            var fresh = HostStatus(); fresh.running = true; fresh.pid = 2
+            var h = StatusHold()
+            eq(h.step(down, now: 100, expected: true).running, false, "nothing seen yet: nothing to hold")
+            _ = h.step(up, now: 100, expected: true)
+            let held = h.step(down, now: 103, expected: true)
+            eq(bar(held), bar(up), "a stale heartbeat (a wake, a restart) leaves the bar exactly as it was")
+            eq(held.catchingUp, true, "and the menu says so rather than claiming it is live")
+            let back = h.step(fresh, now: 110, expected: true)
+            eq(bar(back), bar(up), "a new host with no tick line yet keeps the figures too")
+            eq(back.pid == 2 && !back.catchingUp, true, "with the new host's own identity")
+            eq(h.step(down, now: 100 + StatusHold.limit, expected: true).running, false, "still silent at the limit: stopped, and said so")
+            eq(h.step(down, now: 101, expected: true).running, false, "and an expired hold does not come back")
+            _ = h.step(up, now: 200, expected: true)
+            eq(h.step(down, now: 201, expected: false).running, false, "stopped on purpose: shown at once")
+        }
+
         print(failed == 0 ? "pace: all \(ran) checks passed" : "pace: \(failed) of \(ran) FAILED")
         exit(failed == 0 ? 0 : 1)
     }

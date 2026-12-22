@@ -21,6 +21,11 @@ struct SessionRow {
 
 struct HostStatus {
     var running = false
+    /// A tick line was found, so the figures below are readings. False just after the log
+    /// rotates or a host starts - which is not the same as "there are none".
+    var hasTick = false
+    /// These are the LAST figures, held while the host is briefly silent (StatusHold).
+    var catchingUp = false
     /// The process that wrote the heartbeat. A Restart is finished when this
     /// changes - "running" alone cannot tell the new host from the old one.
     var pid: Int? = nil
@@ -179,6 +184,7 @@ func readStatus() -> HostStatus {
     // scans from the END for one that is complete.
     if s.running, let t = tail(logPath, 32768) {
         for full in t.split(separator: "\n").reversed() where full.hasPrefix("5h=") {
+            s.hasTick = true
             // Every field but the sessions is read from the line WITHOUT the
             // sessions JSON, so no key can be matched inside a title (tickFields).
             let line = tickFields(full)

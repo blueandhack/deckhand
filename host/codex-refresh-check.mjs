@@ -89,9 +89,9 @@ t(rateLimitsHaveWindow(null), false, "nothing is not a reading");
   const m = src.match(/async function readCodexRollout\([\s\S]*?\n\}\n/);
   t(!!m, true, "readCodexRollout found in index.mjs");
   const body = m ? m[0] : "";
-  t(/token_count"\s*&&\s*rateLimitsHaveWindow\(p\.rate_limits\)/.test(body), true,
+  t(/token_count"\s*&&\s*rateLimitsHaveWindow\(p\.rate_limits\)\) \{\s*out\.rateLimits\s*=\s*p\.rate_limits/.test(body), true,
     "readCodexRollout harvests rate_limits ONLY through rateLimitsHaveWindow()");
-  t(/out\.rateLimits\s*=\s*p\.rate_limits/.test(body.replace(/rateLimitsHaveWindow\(p\.rate_limits\)\)\s*out\.rateLimits\s*=\s*p\.rate_limits/, "")),
+  t(/out\.rateLimits\s*=\s*p\.rate_limits/.test(body.replace(/rateLimitsHaveWindow\(p\.rate_limits\)\) \{\s*out\.rateLimits\s*=\s*p\.rate_limits/, "")),
     false, "and nowhere else in it assigns rateLimits unguarded");
 }
 
