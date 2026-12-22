@@ -178,7 +178,16 @@ final class SetupFlow: NSObject {
                 m.secondary = "Open Bluetooth Settings"
             default:
                 m.title = "Start Deckhand"
-                m.detail = "Deckhand's host runs in the background, so the display keeps updating with this menu closed. It starts at login and restarts if it stops; the menu's Stop Deckhand turns it off until you start it again.\n\nmacOS will ask once whether it may use Bluetooth."
+                // SOFTWARE ONLY (DisplayMode) is offered HERE, before the Bluetooth
+                // question, because it is the one step that would ask someone with no
+                // board for a permission they have no use for.
+                if DisplayMode.softwareOnly {
+                    m.detail = "Deckhand's host runs in the background, so your sessions and usage stay current with this menu closed. It starts at login and restarts if it stops; the menu's Stop Deckhand turns it off until you start it again.\n\nSoftware only: no display, so Deckhand will not use Bluetooth or open a USB port. Settings \u{203A} General can turn a display on later."
+                    m.secondary = "I Have a Display"
+                } else {
+                    m.detail = "Deckhand's host runs in the background, so the display keeps updating with this menu closed. It starts at login and restarts if it stops; the menu's Stop Deckhand turns it off until you start it again.\n\nmacOS will ask once whether it may use Bluetooth.\n\nNo Deckhand display? Use Without a Display skips Bluetooth and shows your sessions and usage in the menu bar."
+                    m.secondary = "Use Without a Display"
+                }
                 m.primary = "Start"
                 m.busy = phase == .working
             }
@@ -190,9 +199,14 @@ final class SetupFlow: NSObject {
                 return m
             }
             m.title = "Deckhand is running"
-            var d = "Plug your Deckhand display in over USB and it connects on its own. For Bluetooth, choose Pair New Device\u{2026} in the menu.\n\nDeckhand lives in the menu bar; there is no window to come back to."
-            if readStatus().ble == "unauthorized" { d += "\n\nBluetooth is not allowed, so only USB will connect." }
-            if !Hooks.consented { d += "\n\nThe Claude Code hooks are not installed, so the display will not show sessions. Install them in Deckhand's Settings \u{203A} Claude Code." }
+            let soft = DisplayMode.softwareOnly
+            var d = soft
+                ? "Your sessions and usage are in the menu bar. No display is needed; if you get one, turn on \u{201C}I have a Deckhand display\u{201D} in Settings \u{203A} General.\n\nDeckhand lives in the menu bar; there is no window to come back to."
+                : "Plug your Deckhand display in over USB and it connects on its own. For Bluetooth, choose Pair New Device\u{2026} in the menu.\n\nDeckhand lives in the menu bar; there is no window to come back to."
+            if !soft && readStatus().ble == "unauthorized" { d += "\n\nBluetooth is not allowed, so only USB will connect." }
+            if !Hooks.consented {
+                d += "\n\nThe Claude Code hooks are not installed, so \(soft ? "the menu" : "the display") will not show sessions. Install them in Deckhand's Settings \u{203A} Claude Code."
+            }
             m.detail = d
             m.primary = "Done"
         }
@@ -214,7 +228,9 @@ final class SetupFlow: NSObject {
                 return nil
             }
         case .start:
-            if phase == .bleRefused { handOver() } else { beginStart() }
+            // Software only never opens the helper: the helper is opened ONLY to raise
+            // the Bluetooth question, and this mode never uses Bluetooth.
+            if phase == .bleRefused || DisplayMode.softwareOnly { handOver() } else { beginStart() }
         case .done:
             // handOver() is the only other place the menu becomes a login item, and
             // step() skips it when the host agent is ALREADY enabled (a reinstall
@@ -239,6 +255,11 @@ final class SetupFlow: NSObject {
             render()
         case .start where phase == .bleRefused:
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")!)
+        case .start where phase == .idle:
+            // The switch between "with a display" and "software only" - it only
+            // rewrites the step; Start is still the button that starts anything.
+            if let err = DisplayMode.write(softwareOnly: !DisplayMode.softwareOnly) { phase = .failed("Could not save the choice: \(err)") }
+            render()
         default: break
         }
     }

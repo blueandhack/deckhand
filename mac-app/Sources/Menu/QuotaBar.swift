@@ -168,4 +168,10 @@ func barMirrorAllowed(_ pref: BarPref, _ s: HostStatus) -> Bool {
 /// report. Shape is now the only carrier here, which is what the rest of this
 /// file already demands of colour. Shared with --menu-dump for the same reason
 /// `barCountLabel` is.
-func barBoatStyle(_ s: HostStatus) -> BoatStyle { s.deviceConnected ? .solid : .outline }
+///
+/// SOFTWARE ONLY (DisplayMode) has no link to stand for, so there the boat is solid
+/// while the host runs: hollow would be a permanent "something is missing" for a
+/// person who chose to have no display.
+func barBoatStyle(_ s: HostStatus) -> BoatStyle {
+    s.deviceConnected || (s.softwareOnly && s.running) ? .solid : .outline
+}

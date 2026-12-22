@@ -5,11 +5,12 @@ struct GeneralPane: View {
     @ObservedObject var m: SettingsModel
 
     var statusColor: Color {
-        !m.s.running ? .secondary : (m.s.deviceConnected ? .green : .orange)
+        !m.s.running ? .secondary : (m.s.deviceConnected || m.s.softwareOnly ? .green : .orange)
     }
     var statusTitle: String {
         if let a = m.action { return a.kind.progressTitle }
         if !m.s.running { return "Stopped" }
+        if m.s.softwareOnly { return "Running, software only" }
         if m.s.deviceConnected, let d = m.s.device { return "Syncing with \(d)" }
         return "Running, no display connected"
     }
@@ -21,7 +22,14 @@ struct GeneralPane: View {
         return baseDetail
     }
     var baseDetail: String {
-        if !m.s.running { return "The display is not being updated." }
+        if !m.s.running {
+            return m.s.softwareOnly ? "Sessions and usage are not being updated." : "The display is not being updated."
+        }
+        if m.s.softwareOnly {
+            return m.s.hostSoftwareOnly == false
+                ? "Restart Deckhand to stop looking for a display."
+                : "Sessions and usage in the menu bar. No display is looked for."
+        }
         if m.s.deviceConnected, let d = m.s.device {
             return m.linkText(d).map { "Connected over \($0)." } ?? "Connected."
         }
@@ -62,6 +70,19 @@ struct GeneralPane: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
 
+            // SOFTWARE ONLY (DisplayMode): for someone with no Deckhand board. Off, the
+            // host never opens a USB port or starts Bluetooth, and nothing asks for a
+            // display. A change restarts the host, which reads it at startup.
+            Section {
+                DescribedToggle(
+                    title: "I have a Deckhand display",
+                    detail: m.s.softwareOnly
+                        ? "Off: software only. Deckhand tracks your sessions and usage in the menu bar, and never opens a USB port or uses Bluetooth. Turning this on restarts Deckhand."
+                        : "Deckhand looks for one over USB and Bluetooth. Turn this off to use Deckhand without a display; that restarts Deckhand.",
+                    isOn: Binding(get: { !m.s.softwareOnly }, set: { m.app?.setSoftwareOnly(!$0) }))
+                    .disabled(m.action != nil)
+            }
+
             Section {
                 DescribedToggle(
                     title: "Open Deckhand at login",
@@ -72,13 +93,16 @@ struct GeneralPane: View {
             }
 
             Section("When a session needs you") {
-                DescribedToggle(
-                    title: "Answer prompts on the display",
-                    detail: m.s.running
-                        ? "Approve or deny from the device. Claude Code's own dialog stays open, and whichever answers first wins."
-                        : "Available while Deckhand is running.",
-                    isOn: Binding(get: { m.s.remoteAnswer }, set: { m.app?.setRemoteAnswer($0) }))
-                    .disabled(!m.s.running)
+                // No display, nothing to answer on.
+                if !m.s.softwareOnly {
+                    DescribedToggle(
+                        title: "Answer prompts on the display",
+                        detail: m.s.running
+                            ? "Approve or deny from the device. Claude Code's own dialog stays open, and whichever answers first wins."
+                            : "Available while Deckhand is running.",
+                        isOn: Binding(get: { m.s.remoteAnswer }, set: { m.app?.setRemoteAnswer($0) }))
+                        .disabled(!m.s.running)
+                }
                 Picker("Sound", selection: Binding(get: { m.sound }, set: { m.app?.setAskSound($0) })) {
                     Text("None").tag("")
                     Divider()
@@ -303,6 +327,16 @@ struct DevicesPane: View {
 
     var body: some View {
         Form {
+            if m.s.softwareOnly {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Software only")
+                        Text("Deckhand is not looking for a display. Turn on \u{201C}I have a Deckhand display\u{201D} in General to connect or pair one.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
             Section {
                 if m.s.devices.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -335,6 +369,7 @@ struct DevicesPane: View {
                 HStack {
                     Spacer()
                     Button("Pair New Device\u{2026}") { m.app?.openPairWindow() }
+                        .disabled(m.s.softwareOnly)
                 }
             }
 

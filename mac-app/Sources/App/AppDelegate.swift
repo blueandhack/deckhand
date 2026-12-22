@@ -363,7 +363,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if !s.running {
             statusLine.attributedTitle = menuTitle([("\u{25E6}  ", F_BODY, .secondaryLabelColor),
                                                     ("Deckhand is stopped", F_BOLD, .labelColor)])
-            deviceLine.attributedTitle = menuTitle([("      The display is not being updated.", F_SMALL, .secondaryLabelColor)])
+            deviceLine.attributedTitle = menuTitle([("      " + (s.softwareOnly ? "Sessions and usage are not being updated."
+                                                                           : "The display is not being updated."),
+                                                     F_SMALL, .secondaryLabelColor)])
+        } else if s.softwareOnly {
+            // SOFTWARE ONLY (DisplayMode): no display is expected, so there is nothing
+            // to wait for - the line says what IS happening instead. A host still in
+            // the other mode (the file changed, the restart has not landed) says so.
+            statusLine.attributedTitle = menuTitle([("\u{25CF}  ", F_BODY, .controlAccentColor),
+                                                    ("Deckhand is running", F_BOLD, .labelColor)])
+            deviceLine.attributedTitle = menuTitle([("      " + (s.hostSoftwareOnly == false
+                                                                ? "Software only once Deckhand restarts."
+                                                                : "Software only: sessions and usage, no display."),
+                                                     F_SMALL, .secondaryLabelColor)])
         } else if s.deviceConnected {
             statusLine.attributedTitle = menuTitle([("\u{25CF}  ", F_BODY, .controlAccentColor),
                                                     ("Syncing with \(device ?? "your display")", F_BOLD, .labelColor)])
@@ -858,6 +870,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // needed in either direction; off simply makes the device read-only.
     func setRemoteAnswer(_ on: Bool) { sendCommand("REMOTE \(on ? "on" : "off")") }
 
+    /// Software only (DisplayMode). The host reads the file at startup, so a running
+    /// host is restarted to apply it; a stopped one picks it up when it next starts.
+    /// Returns an error to show, or nil.
+    @discardableResult
+    func setSoftwareOnly(_ on: Bool) -> String? {
+        guard on != DisplayMode.softwareOnly else { return nil }
+        if let err = DisplayMode.write(softwareOnly: on) { refresh(); return err }
+        if readStatus().running { restartHost() } else { refresh() }
+        return nil
+    }
+
     // Switching is instant and harmless (the host just re-points its BLE scan),
     // so no confirmation - unlike Forget, which destroys a key. "" = any device.
     func selectDevice(_ name: String) { sendCommand("SELECT \(name)") }
@@ -959,6 +982,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The title carries the live state so the menu still ANSWERS "is something
     /// pairing right now?" without opening anything.
     func rebuildPairRow(_ s: HostStatus) {
+        // Software only: there is no display to pair, and the host refuses PAIRSCAN.
+        pairItem.isHidden = s.softwareOnly
         pairItem.isEnabled = true
         pairItem.title = pairInFlight(s)
             ? "Pairing with \(s.pairing.name.isEmpty ? "a device" : s.pairing.name)\u{2026}"

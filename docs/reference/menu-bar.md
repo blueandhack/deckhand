@@ -860,3 +860,51 @@ account's section is shown.
 **Not seen in the real menu bar with a real second account:** this Mac has one Codex account, and its
 one extra Claude dir is the same account as the default (`usage-tab.md`).
 
+
+## Software only: Deckhand with no display (2026-12-21)
+
+Asked for: "a new mode, will not show waiting for a display, so software only". Someone without
+a board still gets sessions and usage in the menu bar. Before this, the menu's first line was
+"Waiting for a display / Plug a Deckhand in over USB to pair it." for ever, and the boat was hollow
+for ever, because both meant "no link".
+
+**The switch.** Settings > General > *I have a Deckhand display* (on by default), and the first-run
+window's Start step, which offers *Use Without a Display* before the Bluetooth question - the one
+step that would otherwise ask someone with no board for a permission they have no use for. In
+software-only mode Start registers the host without opening the helper (the helper exists only to
+raise that prompt).
+
+**The file is the truth**, as with the Agents switches: `~/.claude/deckhand-display.json`,
+`{"display":false}` (`DisplayMode.swift`, `host/display-mode.mjs`). Only a literal `false` is
+software only; absent, malformed, the string `"false"` or `0` is a display, as before the file
+existed. **The host reads it once, at startup**, so changing it restarts a running host
+(`setSoftwareOnly`, through the existing Restart). The heartbeat's `softwareOnly` says which mode
+the RUNNING host started in; the menu and General say "once Deckhand restarts" while the two differ.
+
+**What changes in software-only mode:**
+
+- host: `connectUsb()` and `startBle()` are not called, and `scanUsbPorts()` / `startBleScan()`
+  return at once, so no USB port is listed or opened - the scan would otherwise open any CH340 or
+  Espressif port, someone else's dev board included - and noble is never started. PAIRSCAN and
+  PAIRSTART are refused by name into the pairing block. Sessions, usage polling and the hooks are
+  unchanged.
+- menu: "Deckhand is running / Software only: sessions and usage, no display."; stopped, "Sessions
+  and usage are not being updated."; no *Pair New Device...* row.
+- bar: the boat is solid while the host runs (`barBoatStyle`); hollow would be a permanent
+  "something is missing" for a person who chose to have no display.
+- Settings: General reads "Running, software only" (green) and drops *Answer prompts on the
+  display*; Devices leads with a note and dims *Pair New Device...*.
+
+**Measured (2026-12-21).** The repo host, run as bare `node` in a scratch `HOME` holding
+`{"display":false}`, logged `Mode: software only ...`, no `USB:` line and no `BLE:` line in 20 s,
+and its heartbeat read `connected:false, softwareOnly:true, ble:null`. A control run with
+`{"display":true}` (and `SERIAL_PORT` pointed at a path that does not exist, so no real board was
+touched) logged `USB: 1 candidate port(s) ...` and retried every scan. **The Bluetooth half is NOT
+shown by that pair of runs:** the control logged no `BLE: adapter state` either and was not
+killed, so on this Mac a bare `node` is not SIGABRTed for Bluetooth and its absence proves nothing.
+That half rests on `host/display-mode-check.mjs` (S3, S5, S6: the scan guard sits before
+`noble.startScanningAsync` in `startBleScan()`'s own body, and `startBle()` is called only in the
+`else`). `--pace-check` asserts the boat, the menu's two lines and the hidden pair row, and a
+mutation removing those three made exactly those three fail. **Not yet done:** flipping the switch
+in the installed app against the live host - that restarts the person's own host - and a first
+run on a clean Mac.
