@@ -3,28 +3,27 @@
     <channel>
         <title>Deckhand</title>
         <item>
-            <title>0.1.12</title>
+            <title>0.1.13</title>
             <description><![CDATA[
-<p><strong>Thirteenth alpha of Deckhand.app.</strong> Installed 0.1.x copies update to this automatically (Sparkle); new installs download the DMG below.</p>
-<p><strong>Requires:</strong> Apple Silicon and macOS 14 or later. A Deckhand display is now optional (see below); if you have one, its firmware is flashed from the repo with <code>./flash.sh</code>. No new firmware is needed for this release.</p>
+<p><strong>Fourteenth alpha of Deckhand.app.</strong> Installed 0.1.x copies update to this automatically (Sparkle); new installs download the DMG below.</p>
+<p><strong>Requires:</strong> Apple Silicon and macOS 14 or later. A Deckhand display is optional; if you have one, its firmware is flashed from the repo with <code>./flash.sh</code>. No new firmware is needed for this release.</p>
 <h4>What's new</h4>
-<ul><li><strong>Use Deckhand without a display.</strong> Deckhand now works as a menu-bar app on its own: your Claude Code, Codex and Antigravity sessions and usage, with no board. Turn off <strong>I have a Deckhand display</strong> in <strong>Settings › General</strong>, or choose <strong>Use Without a Display</strong> in the setup window.</li><li>The menu then says <strong>Deckhand is running · Software only</strong> instead of <strong>Waiting for a display</strong>.</li><li><strong>Pair New Device</strong> is hidden.</li><li>The menu-bar boat stays solid while Deckhand runs.</li><li>Deckhand stops looking for a display: it opens no USB port and never uses Bluetooth, so setup no longer asks for Bluetooth permission in this mode.</li><li>Changing the setting restarts Deckhand's background helper by itself. Turn the switch back on at any time to use a display again.</li></ul>
-<p>Nothing else changes from 0.1.11. If you already use a display, nothing changes for you: the switch is on by default.</p>
+<ul><li><strong>Codex usage refreshes every five minutes, like Claude's.</strong> Deckhand now asks the Codex CLI for your usage directly, which uses no model turn. Before, the figure only changed when Codex itself ran, and it disappeared when its 5-hour window reset. If your Codex CLI cannot answer, Deckhand works as it did before.</li><li><strong>The menu bar stops jumping.</strong> After the Mac woke from sleep, or while Deckhand's background helper restarted, the figures beside the icon vanished and came back, moving everything next to them. They now stay put for up to 45 seconds while the helper reports in, and the menu says <strong>Deckhand is catching up</strong>. The bar also keeps its size when the Mac wakes.</li><li><strong>No needless restart after sleep.</strong> Deckhand counted time asleep as time the helper was down, so it could restart a healthy helper on wake.</li><li><strong>Codex and Antigravity without Claude Code.</strong> On a Mac where no Claude Code session had ever run, their sessions and Codex's usage were not read at all. They are now.</li></ul>
 <h4>Install (new users)</h4>
-<ol><li>Download <code>Deckhand-0.1.12.dmg</code>, open it, and drag <strong>Deckhand</strong> onto <strong>Applications</strong>.</li><li>Open it from Applications and follow the setup window (it asks before touching Claude Code's settings and backs up first). No display? Choose <strong>Use Without a Display</strong> on the first step.</li><li>Restart Claude Code so it picks up the hooks.</li></ol>
+<ol><li>Download <code>Deckhand-0.1.13.dmg</code>, open it, and drag <strong>Deckhand</strong> onto <strong>Applications</strong>.</li><li>Open it from Applications and follow the setup window (it asks before touching Claude Code's settings and backs up first). No display? Choose <strong>Use Without a Display</strong> on the first step.</li><li>Restart Claude Code so it picks up the hooks.</li></ol>
 <h4>Known limits</h4>
-<p>The setting is read when Deckhand's background helper starts, which is why changing it restarts the helper. In software-only mode, answering prompts from the display and pairing are unavailable, because there is no display.</p>
+<p>The five-minute refresh covers the Codex account you are signed in to; another Codex account's figure still changes only when that account is used. It needs the Codex CLI at <code>~/.local/bin/codex</code>. The background helper still restarts after an app update, when you change the display setting or click Restart, and if it hangs.</p>
 <h4>Still not verified</h4>
-<p>Software-only mode switched on in an installed copy, and a first run with <strong>Use Without a Display</strong> on a Mac that has never run Deckhand (both were checked with a test build and a test home folder, not the installed app); that Bluetooth stays untouched is checked in the code, not measured; the account picker with a genuinely second Claude or Codex account; Antigravity on a Mac with two logins; whether Codex's auto-reviewer can ever hand a request back to you; the USAGE tab with Codex <strong>and</strong> Antigravity both reporting, on the display itself; anything new on the smaller (2.8") display; a Mac with no Node or Homebrew installed; a notched MacBook screen's menu bar; a first-time Bluetooth prompt from a fresh permission state; and <strong>Uninstall</strong>.</p>
+<p>A real sleep and wake with this version installed; a Codex CLI too old to answer the usage request; software-only mode on a Mac that has never run Deckhand; that Bluetooth stays untouched in that mode (checked in the code, not measured); the account picker with a genuinely second Claude or Codex account; Antigravity on a Mac with two logins; whether Codex's auto-reviewer can ever hand a request back to you; the USAGE tab with Codex <strong>and</strong> Antigravity both reporting, on the display itself; anything new on the smaller (2.8") display; a Mac with no Node or Homebrew installed; a notched MacBook screen's menu bar; a first-time Bluetooth prompt from a fresh permission state; and <strong>Uninstall</strong>.</p>
 <p>Feedback and bug reports: <a href="https://github.com/blueandhack/deckhand/issues">Issues</a>.</p>
 ]]></description>
-            <pubDate>Mon, 21 Dec 2026 16:10:19 -0800</pubDate>
+            <pubDate>Tue, 22 Dec 2026 01:05:37 -0800</pubDate>
             <link>https://github.com/blueandhack/deckhand</link>
-            <sparkle:version>778</sparkle:version>
-            <sparkle:shortVersionString>0.1.12</sparkle:shortVersionString>
+            <sparkle:version>782</sparkle:version>
+            <sparkle:shortVersionString>0.1.13</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.12/Deckhand-0.1.12.dmg" length="33267423" type="application/octet-stream" sparkle:edSignature="LdTrRBzWhafV1BWPrr3ZIikttFM5NfiZPx2KIrwSkcOMIYmEer3d6rh+EMVxQXCjx1ck8N0x+UySFC0EPcTwAw=="/>
+            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.13/Deckhand-0.1.13.dmg" length="33221131" type="application/octet-stream" sparkle:edSignature="97RydO2sT2S5f5e/sy5Cr4fIZECABPK3JSPcAhqpSAttXFAdcT54Crxzt5zX2+hP7qjG2XTMgrKa+h2LLODfDA=="/>
         </item>
     </channel>
 </rss>
