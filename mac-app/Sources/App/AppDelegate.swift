@@ -93,8 +93,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // be on") so a deliberate Stop is respected but a frozen/crashed host is
     // auto-restarted - and it survives app relaunches (login item after a
     // reboot). downSince/lastRestart debounce the restart.
-    var downSince: Date?
+    /// In awake seconds, not a Date: a Mac that slept between two looks at the heartbeat
+    /// read as "down for hours", and the watchdog killed a healthy host on wake.
+    var downSince: TimeInterval?
     var lastRestart = Date.distantPast
+    var statusHold = StatusHold()
     // A Start/Stop/Restart in flight, and what the last one came to (HostAction.swift).
     var hostAction: HostAction?
     var hostActionNote: HostActionNote?
@@ -125,7 +128,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.resetBarFit() }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
-                                                          object: nil, queue: .main) { [weak self] _ in self?.resetBarFit() }
+                                                          object: nil, queue: .main) { [weak self] _ in self?.refresh() }
         // A different app in front may have a different size (fitByApp).
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                                           object: nil, queue: .main) { [weak self] _ in self?.refresh() }
@@ -310,7 +313,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func refresh() {
-        let s = readStatus()
+        // `live` is what the host says this second; `s` is what is DRAWN, which rides out
+        // a short silence. Anything that acts on the host reads `live`.
+        let live = readStatus()
+        let s = statusHold.step(live, now: awakeNow(), expected: wantRunning)
         if let si = statusItem, let button = si.button {
             // The bar's own thickness sets the size, so this follows a
             // 24px bar or a 22px one instead of assuming either.
@@ -358,8 +364,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             deviceLine.attributedTitle = menuTitle([("      " + a.kind.progressDetail, F_SMALL, .secondaryLabelColor)])
         } else if let n = currentHostActionNote, n.failed {
             statusLine.attributedTitle = menuTitle([("\u{26A0}  ", F_BODY, .systemOrange),
-                                                    (s.running ? "Deckhand is running" : "Deckhand is stopped", F_BOLD, .labelColor)])
+                                                    (live.running ? "Deckhand is running" : "Deckhand is stopped", F_BOLD, .labelColor)])
             deviceLine.attributedTitle = menuTitle([("      " + n.text, F_SMALL, .systemOrange)])
+        } else if s.catchingUp {
+            statusLine.attributedTitle = menuTitle([("\u{25CC}  ", F_BODY, .secondaryLabelColor),
+                                                    ("Deckhand is catching up", F_BOLD, .labelColor)])
+            deviceLine.attributedTitle = menuTitle([("      Showing the last figures until the host reports in.",
+                                                     F_SMALL, .secondaryLabelColor)])
         } else if !s.running {
             statusLine.attributedTitle = menuTitle([("\u{25E6}  ", F_BODY, .secondaryLabelColor),
                                                     ("Deckhand is stopped", F_BOLD, .labelColor)])
@@ -535,7 +546,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             voiceSep.isHidden = true
         }
         rebuildPairRow(s)
-        startStop.title = hostAction?.kind.progressTitle ?? (s.running ? "Stop Deckhand" : "Start Deckhand")
+        startStop.title = hostAction?.kind.progressTitle ?? (live.running ? "Stop Deckhand" : "Start Deckhand")
         startStop.isEnabled = hostAction == nil
         // Naming the supervisor matters: with launchd in charge, a stop is permanent
         // until Start, whereas unsupervised the app's own watchdog may bring it back.
@@ -549,15 +560,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The window reads the same snapshot, and only while it is ON SCREEN: the
         // controller is kept after a close (so it reopens where it was), and a
         // hidden SwiftUI tree re-rendered every 3s is work nobody sees.
-        if let w = settingsWindow, w.window.isVisible { w.model.pull(s, bar: statusItem?.button) }
+        if let w = settingsWindow, w.window.isVisible { w.model.pull(live, bar: statusItem?.button) }
 
         if dryRun { return }
         // AFTER the dryRun guard, deliberately: --menu-dump and --menu-preview
         // build the real menu and refresh it, and a diagnostic that pops a modal
         // dialog on someone's desktop is the same class of problem as one that
         // makes a noise.
-        pairTick(s)
-        watchdog(s)
+        pairTick(live)
+        watchdog(live)
     }
 
     /// Who keeps the host alive, in one sentence - the Start/Stop tooltip and the
@@ -594,10 +605,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let supervised = isSupervised()
         guard wantRunning, !s.running, !(isBundled && !SetupFlow.done),
               !(isBundled && !supervised) else { downSince = nil; return }
-        guard let since = downSince else { downSince = Date(); return }
+        guard let since = downSince else { downSince = awakeNow(); return }
         let wait: TimeInterval = supervised ? 30 : 20
         let cooldown: TimeInterval = supervised ? 60 : 30
-        guard Date().timeIntervalSince(since) > wait, Date().timeIntervalSince(lastRestart) > cooldown else { return }
+        guard awakeNow() - since > wait, Date().timeIntervalSince(lastRestart) > cooldown else { return }
         lastRestart = Date()
         downSince = nil
         if supervised {
@@ -702,8 +713,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The space in the menu bar is a property of the DISPLAYS, so it is worth asking
-    /// again only when they change - a display plugged in, the lid opened, the Mac
-    /// waking. Retrying on a timer would make the item flicker out and back.
+    /// again only when they change - a display plugged in, the lid opened. Retrying on a
+    /// timer would make the item flicker out and back, and so did retrying on every WAKE,
+    /// which this did until 2026-12-22: a stepped-down bar grew, vanished and shrank again.
     func resetBarFit() {
         fitTier = barStartTier()
         fitByApp = [:]

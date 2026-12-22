@@ -90,8 +90,8 @@ change, both need a build of this code.
 turn off cc or codex or agy, you should complete turn off"). The "Claude usage / Codex
 usage / Antigravity usage" switches used to hide only that service's column beside the
 icon: the menu still listed it, the display still showed it, and the host kept polling it
-(Antigravity's CLI fallback is a 96-176 MB process every five minutes; Codex's refresh is a
-real model turn). The user asked for "two switch, whole off, and no display, display on
+(Antigravity's CLI fallback is a 96-176 MB process every five minutes; Codex's refresh was a
+real model turn, now only a fallback). The user asked for "two switch, whole off, and no display, display on
 menu, display on dropdown", so the Agents pane (`AgentsPane`, `App/Agents.swift`) has three
 per agent:
 - **On** - written to `~/.claude/deckhand-agents.json`, which the HOST re-reads every tick
@@ -860,6 +860,25 @@ account's section is shown.
 **Not seen in the real menu bar with a real second account:** this Mac has one Codex account, and its
 one extra Claude dir is the same account as the default (`usage-tab.md`).
 
+
+## The bar holds still through a short silence (2026-12-22)
+
+User report: "I always see the deckhand backend restart ... the menubar shifting so
+abnormal". The host was hardly restarting: `~/.claude/deckhand-restarts.log` had one run of
+166.7h, ended by an update, containing **265 sleep resumes**. The BAR was what restarted. A heartbeat
+over 12s old reads as "not running", so each wake drew a bare boat, then every column again.
+
+- **`StatusHold`** keeps the last figures up for 45s of silence (the watchdog's 30s plus a
+  restart), and the menu says "Deckhand is catching up". Also covers a restart and the tick
+  after a log rotation (`hasTick`). A Stop the person asked for shows at once.
+- **The watchdog counts AWAKE seconds** (`awakeNow()`, system uptime). It compared Dates, so
+  a stale heartbeat seen just before sleep read as hours of silence on wake and could
+  `kickstart -k` a healthy host. Found by reading, not caught happening.
+- **A wake no longer re-asks which bar size fits** (`resetBarFit`); a display change does.
+
+Real restarts that remain, on purpose: an app update, Settings > Restart, the software-only
+switch, and a host that hangs. `--pace-check` covers the hold (limit 0 fails 3 assertions).
+NOT verified: a real sleep and wake with this build installed.
 
 ## Software only: Deckhand with no display (2026-12-21)
 

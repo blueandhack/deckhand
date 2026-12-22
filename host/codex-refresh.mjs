@@ -1,8 +1,10 @@
 // When to spend a Codex turn to refresh the Codex usage figure, and when a figure has
 // stopped meaning anything.
 //
-// Codex has no usage endpoint to poll - unlike the Claude side, which asks OAuth every
-// 5 minutes - so the only source is `token_count.rate_limits` inside a Codex CLI rollout
+// SINCE 2026-12-22 THIS IS THE FALLBACK: the host asks `codex app-server` every 5 minutes
+// for free (codex-rate-limits.mjs), and spends a turn only when that read fails.
+//
+// Without that read the only source is `token_count.rate_limits` inside a Codex CLI rollout
 // file. Nothing writes one unless Codex CLI actually runs, which means using only the
 // ChatGPT app leaves the figure frozen forever: measured here at ~24h stale, for a 7-day
 // window that had already rolled over.

@@ -211,7 +211,7 @@ struct AgentsPane: View {
     func detail(_ a: AgentSwitch) -> String {
         switch a {
         case .claude: return "Usage (5-hour and 7-day), token counts and Claude Code sessions."
-        case .codex: return "Codex usage and sessions. Off also stops the occasional refresh turn Deckhand runs to keep Codex's figure current."
+        case .codex: return "Codex usage and sessions. Off also stops Deckhand asking Codex for its figure every five minutes."
         case .antigravity: return "Antigravity usage and sessions. Off also stops asking the Antigravity app and the agy CLI for usage."
         }
     }

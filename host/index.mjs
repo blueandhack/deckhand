@@ -73,6 +73,7 @@ import {
   rateLimitsHaveWindow,
   CODEX_BACKOFF_MS,
 } from "./codex-refresh.mjs";
+import { readCodexRateLimits, codexPollDue } from "./codex-rate-limits.mjs";
 
 // Every await on the tick's path goes through track(), so a hang names its step
 // (stallMessage). The tracker is module-level, not per tick: an orphaned chain's
@@ -949,13 +950,14 @@ try {
 // The 429 back-off deadline survives host restarts here. The host restarts
 // on every firmware flash during development, and an immediate poll per
 // restart once compounded into an hours-long rate-limit penalty.
-// Codex usage refresh. Codex has no endpoint to poll, so a stale figure can only be
-// refreshed by making Codex CLI actually run - see codex-refresh.mjs for why that is a
-// guarded, quota-spending decision. Both stamps are PERSISTED for the same reason the
+// Codex usage refresh. The free read (codex-rate-limits.mjs) runs every 5 minutes; the
+// two stamps below guard its fallback, a real Codex turn - see codex-refresh.mjs for why
+// that is a quota-spending decision. Both stamps are PERSISTED for the same reason the
 // OAuth poller's are: this host restarts often, and an in-memory guard would let every
 // restart spend another turn.
 const CODEX_ATTEMPT_STATE = path.join(RUNTIME_DIR, "codex-refresh-attempt.json");
 const CODEX_BACKOFF_STATE = path.join(RUNTIME_DIR, "codex-refresh-backoff.json");
+const CODEX_POLL_STATE = path.join(RUNTIME_DIR, "codex-poll-attempt.json");
 // Absolute, and overridable. NOT a bare "codex": launchd gives this process a minimal
 // PATH, which is exactly how ccusage's `#!/usr/bin/env node` shebang failed invisibly -
 // env: node: No such file or directory every tick, with the device stuck on "waiting
@@ -1619,7 +1621,12 @@ async function readCodexRollout(file) {
           }
           // Only an event that carries a window: see rateLimitsHaveWindow() for the
           // `premium` events that used to blank the figure at 100%.
-          if (p.type === "token_count" && rateLimitsHaveWindow(p.rate_limits)) out.rateLimits = p.rate_limits;
+          if (p.type === "token_count" && rateLimitsHaveWindow(p.rate_limits)) {
+            out.rateLimits = p.rate_limits;
+            // When it was MEASURED. The file's mtime moves on any record, so an old
+            // reading in a thread that just resumed would outrank a newer polled one.
+            out.rateLimitsAt = Date.parse(d.timestamp) || null;
+          }
         }
       }
     }
@@ -1632,8 +1639,8 @@ async function readCodexRollout(file) {
 }
 
 // Latest rate_limits seen from any Codex thread. Kept across ticks because a thread
-// that has gone quiet still holds the newest number we ever saw - and unlike the
-// Claude side there is no endpoint to ask, so the rollouts are the only source.
+// that has gone quiet still holds the newest number we ever saw. The 5-minute read
+// (pollCodexRateLimits) lands in the same map; whichever was measured later wins.
 // It is the SIGNED-IN account's reading: see codex-accounts.mjs for why "the newest
 // reading of any rollout" stopped being the rule (2026-12-14).
 let codexRateLimits = null;
@@ -1715,8 +1722,9 @@ async function readCodexSessions() {
     if (roll) seen.set(f.file, { mtimeMs: f.mtimeMs, size: f.size, roll });
     return roll;
   };
-  const note = (roll, at) => {
+  const note = (roll, mtimeMs) => {
     if (!roll.rateLimits) return;
+    const at = roll.rateLimitsAt ?? mtimeMs;
     const id = roll.account ?? "";
     const held = codexReadings.get(id);
     if (!held || at >= held.at) codexReadings.set(id, { rl: roll.rateLimits, at });
@@ -1802,12 +1810,46 @@ export function msgDeliverable(record) {
 }
 
 // ---------- Refreshing the Codex figure ----------
-// Reading Codex usage is passive: the host scrapes `token_count.rate_limits` out of
-// whatever rollout Codex CLI last wrote. If you only use the ChatGPT app, Codex CLI
-// never runs, nothing is ever written, and the figure freezes - observed here at ~24h
-// stale, showing a percentage for a 7-day window that had already reset.
+// Two sources: `token_count.rate_limits` in whatever rollout Codex CLI last wrote (every
+// tick, so a turn shows at once), and a free read every 5 minutes, as for Claude.
+let codexPollInFlight = false;
+let codexPollFailed = false;   // the last read failed: only then may the paid turn run
+let codexPollFirst = true;     // this process has not asked yet
+let codexPollSaid = "";        // log the edge, not every poll
+
+async function pollCodexRateLimits() {
+  if (codexPollInFlight) return;
+  codexPollInFlight = true;
+  try {
+    const lastAttemptMs = await readStamp(CODEX_POLL_STATE);
+    if (!codexPollDue({ lastAttemptMs, failed: codexPollFailed, firstOfRun: codexPollFirst, now: Date.now() })) return;
+    codexPollFirst = false;
+    await fs.writeFile(CODEX_POLL_STATE, JSON.stringify({ at: Date.now() })).catch(() => {});
+    let said;
+    try {
+      const { rl, account } = await readCodexRateLimits({ bin: CODEX_BIN, cwd: RUNTIME_DIR });
+      codexPollFailed = false;
+      said = "Codex: usage read from the CLI every 5m (no model turn).";
+      // Switched off while the read was out: noteAgents() has dropped the readings.
+      if (agentSwitches().codex) {
+        codexReadings.set(account ?? codexSignedInAccount(CODEX_DIR) ?? "", { rl, at: Date.now() });
+      }
+    } catch (err) {
+      codexPollFailed = true;
+      said = `Codex: usage read failed - ${err.message}. Using its session files; retrying every 15m.`;
+    }
+    if (said !== codexPollSaid) console.log(said);
+    codexPollSaid = said;
+  } finally {
+    codexPollInFlight = false;
+  }
+}
+
+// THE FALLBACK, for a CLI that cannot answer the read. If you only use the ChatGPT app,
+// Codex CLI never runs, nothing is ever written, and the figure freezes - observed here
+// at ~24h stale, showing a percentage for a 7-day window that had already reset.
 //
-// The only way to refresh it is to make Codex CLI take a real turn, which spends a
+// The only way left to refresh it is to make Codex CLI take a real turn, which spends a
 // little of the very quota being measured. Every guard below exists to bound that:
 // preconditions are checked cheapest-first and short-circuit, the attempt stamp is
 // written BEFORE the spawn (so a crash mid-turn still counts as an attempt), and a
@@ -1822,6 +1864,8 @@ async function readStamp(file) {
 }
 
 async function maybeRefreshCodexUsage() {
+  await pollCodexRateLimits();
+  if (!codexPollFailed) return; // the free read works, or has not answered yet
   const ageSec = codexRateLimits?.at
     ? Math.round((Date.now() - codexRateLimits.at) / 1000)
     : null;
@@ -2815,7 +2859,7 @@ async function readSessions(agents = agentSwitches()) {
   try {
     files = await track("readSessions:dir", fs.readdir(SESSIONS_DIR));
   } catch {
-    return []; // no sessions have run since this file was introduced
+    files = []; // no Claude session has run yet - Codex and Antigravity are still read below
   }
 
   const records = [];
@@ -3123,7 +3167,7 @@ function noteAgents(agents) {
   if (sig === agentsSeen) return;
   if (agentsSeen !== null || sig) console.log(sig ? `Agents: OFF - ${sig} (not read, not shown).` : "Agents: all on.");
   agentsSeen = sig;
-  if (!agents.codex) { codexRateLimits = null; codexRollCache = new Map(); codexReadings = new Map(); codexExtraAccounts = []; }
+  if (!agents.codex) { codexRateLimits = null; codexRollCache = new Map(); codexReadings = new Map(); codexExtraAccounts = []; codexPollFirst = true; }
   // The ask stamps too, so switching it back on asks at once instead of waiting out
   // the minute (or the CLI's five) since the last ask before it was switched off.
   // Measured: without this, usage stayed absent for every tick of a 25s window after.
@@ -6526,7 +6570,7 @@ async function tick(generation = tickGeneration) {
     const usage = await track("readUsage", readUsage());
     // Fired from the tick because readUsage() is what refreshes codexRateLimits, so the
     // staleness it decides on is current. Deliberately NOT awaited: the guards inside
-    // bound it to at most one turn per 6h, and a turn takes seconds - awaiting it would
+    // bound it to a read per 5m (a turn per 6h), and either takes seconds - awaiting it would
     // put a model call inside the 5s poll loop, which is the stall shape tick() has a
     // watchdog for. Errors are swallowed by the function itself.
     if (agentSwitches().codex) maybeRefreshCodexUsage().catch(() => {});

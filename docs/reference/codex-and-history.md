@@ -206,6 +206,15 @@ Index: [`docs/README.md`](../README.md). The rules an agent must not miss stay i
     on a Codex turn - so between turns it is the last number Codex reported, and the
     menu dims it after `QUOTA_STALE_SEC` (15 minutes) like any other. When the reading is
     over 24h old the host spends one tiny `codex exec` turn to refresh it, at most every 6h.
+    **CORRECTED 2026-12-22: there IS something to ask, and the host now asks it every 5
+    minutes, as for Claude** (`host/codex-rate-limits.mjs`). `codex app-server` answers
+    `account/rateLimits/read` over stdio: measured on codex-cli 0.179.0, ~0.6s, no model
+    turn, no rollout written, 86MB peak while it runs. Rollouts are still read every tick, so
+    a turn shows at once; whichever was MEASURED later wins, and a rollout's reading is dated
+    by its own event, not the file's mtime. A failed read backs off 15 minutes, and only
+    then may the paid turn above run. Signed-in account only: another `CODEX_HOME`'s figure
+    still comes from its rollouts. NOT verified: a CLI too old for the call (the refusal is
+    checked against a stand-in), and what a read shows while signed out.
   - Payload keys are short (`cxPct`/`cxResetMin`/`cxWin`/`cxAgeSec`, `agent:"cc"|"cx"`)
     because they ride in **every** tick and the device's line buffer is sized for asks
     carrying 1400-char details.
