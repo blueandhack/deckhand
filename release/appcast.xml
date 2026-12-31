@@ -3,27 +3,26 @@
     <channel>
         <title>Deckhand</title>
         <item>
-            <title>0.1.13</title>
+            <title>0.1.15</title>
             <description><![CDATA[
-<p><strong>Fourteenth alpha of Deckhand.app.</strong> Installed 0.1.x copies update to this automatically (Sparkle); new installs download the DMG below.</p>
-<p><strong>Requires:</strong> Apple Silicon and macOS 14 or later. A Deckhand display is optional; if you have one, its firmware is flashed from the repo with <code>./flash.sh</code>. No new firmware is needed for this release.</p>
+<p><strong>Deckhand 0.1.15 alpha</strong> adds a usage-only view and lets you track several Codex and Claude Code accounts from the menu bar.</p>
 <h4>What's new</h4>
-<ul><li><strong>Codex usage refreshes every five minutes, like Claude's.</strong> Deckhand now asks the Codex CLI for your usage directly, which uses no model turn. Before, the figure only changed when Codex itself ran, and it disappeared when its 5-hour window reset. If your Codex CLI cannot answer, Deckhand works as it did before.</li><li><strong>The menu bar stops jumping.</strong> After the Mac woke from sleep, or while Deckhand's background helper restarted, the figures beside the icon vanished and came back, moving everything next to them. They now stay put for up to 45 seconds while the helper reports in, and the menu says <strong>Deckhand is catching up</strong>. The bar also keeps its size when the Mac wakes.</li><li><strong>No needless restart after sleep.</strong> Deckhand counted time asleep as time the helper was down, so it could restart a healthy helper on wake.</li><li><strong>Codex and Antigravity without Claude Code.</strong> On a Mac where no Claude Code session had ever run, their sessions and Codex's usage were not read at all. They are now.</li></ul>
-<h4>Install (new users)</h4>
-<ol><li>Download <code>Deckhand-0.1.13.dmg</code>, open it, and drag <strong>Deckhand</strong> onto <strong>Applications</strong>.</li><li>Open it from Applications and follow the setup window (it asks before touching Claude Code's settings and backs up first). No display? Choose <strong>Use Without a Display</strong> on the first step.</li><li>Restart Claude Code so it picks up the hooks.</li></ol>
-<h4>Known limits</h4>
-<p>The five-minute refresh covers the Codex account you are signed in to; another Codex account's figure still changes only when that account is used. It needs the Codex CLI at <code>~/.local/bin/codex</code>. The background helper still restarts after an app update, when you change the display setting or click Restart, and if it hangs.</p>
-<h4>Still not verified</h4>
-<p>A real sleep and wake with this version installed; a Codex CLI too old to answer the usage request; software-only mode on a Mac that has never run Deckhand; that Bluetooth stays untouched in that mode (checked in the code, not measured); the account picker with a genuinely second Claude or Codex account; Antigravity on a Mac with two logins; whether Codex's auto-reviewer can ever hand a request back to you; the USAGE tab with Codex <strong>and</strong> Antigravity both reporting, on the display itself; anything new on the smaller (2.8") display; a Mac with no Node or Homebrew installed; a notched MacBook screen's menu bar; a first-time Bluetooth prompt from a fresh permission state; and <strong>Uninstall</strong>.</p>
-<p>Feedback and bug reports: <a href="https://github.com/blueandhack/deckhand/issues">Issues</a>.</p>
+<ul><li><strong>Usage Only.</strong> Choose this mode during setup or in <strong>Settings › General</strong>. Click the boat to see which limit is closest, when it resets and how recently it was checked. This mode skips the session list, alerts, Claude transcript scans, USB and Bluetooth. It never starts a paid Codex turn.</li><li><strong>Multiple accounts.</strong> In <strong>Settings › Agents</strong>, add a signed-in Codex or Claude Code folder. Name each account and choose whether its readings appear beside the boat, in the menu or both. Linking a folder leaves your active login unchanged.</li><li><strong>A steadier menu bar.</strong> Percentage changes and pace arrows keep their space. Deckhand ignores partial updates and detects stalled readings even when the background host is running.</li><li><strong>Less background work.</strong> Usage Only checks recent Codex history once a minute. The host skips loading display drivers in both software-only modes. The app also ships fewer build files.</li></ul>
+<h4>Install or update</h4>
+<p>Existing users can choose <strong>Check for Updates…</strong> in the Deckhand menu. For a new installation, open <code>Deckhand-0.1.15.dmg</code>, drag <strong>Deckhand</strong> into <strong>Applications</strong> and open it there. Requires Apple Silicon and macOS 14 or later. No firmware update is needed.</p>
+<p>Usage Only works without hooks. Switching modes leaves existing hooks installed. Choose <strong>Usage &amp; Sessions</strong> to keep session alerts or <strong>Deckhand Display</strong> to use hardware.</p>
+<h4>Account support</h4>
+<p>Choose a trusted <code>CODEX_HOME</code> folder containing <code>auth.json</code> or a <code>CLAUDE_CONFIG_DIR</code> folder with its own Claude Code Keychain login. Linked Codex accounts use the CLI at <code>~/.local/bin/codex</code> for free usage checks. Up to three extra accounts per provider fit in each menu location. Extra accounts appear only on the Mac. Antigravity supports one login.</p>
+<p>The multi-account checks used simulated logins. Testing with several real logins, a clean first installation and physical displays is still pending.</p>
+<p><a href="https://github.com/blueandhack/deckhand/issues">Report an issue</a></p>
 ]]></description>
-            <pubDate>Tue, 22 Dec 2026 01:05:37 -0800</pubDate>
+            <pubDate>Thu, 31 Dec 2026 11:51:46 -0800</pubDate>
             <link>https://github.com/blueandhack/deckhand</link>
-            <sparkle:version>782</sparkle:version>
-            <sparkle:shortVersionString>0.1.13</sparkle:shortVersionString>
+            <sparkle:version>785</sparkle:version>
+            <sparkle:shortVersionString>0.1.15</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.13/Deckhand-0.1.13.dmg" length="33221131" type="application/octet-stream" sparkle:edSignature="97RydO2sT2S5f5e/sy5Cr4fIZECABPK3JSPcAhqpSAttXFAdcT54Crxzt5zX2+hP7qjG2XTMgrKa+h2LLODfDA=="/>
+            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.15/Deckhand-0.1.15.dmg" length="32913079" type="application/octet-stream" sparkle:edSignature="2WPVVcL/jHDqZGo9ZDJv2M0C/Z7vCb4sey6XYmmTnKGuOG/J0R35ob5Fyzo4JEXMTZWi7G/Er5xUv9xEzRgbAg=="/>
         </item>
     </channel>
 </rss>
