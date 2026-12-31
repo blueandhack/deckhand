@@ -4,13 +4,16 @@ import SwiftUI
 struct GeneralPane: View {
     @ObservedObject var m: SettingsModel
 
+    @State private var modeError: String?
+
     var statusColor: Color {
         !m.s.running ? .secondary : (m.s.deviceConnected || m.s.softwareOnly ? .green : .orange)
     }
     var statusTitle: String {
         if let a = m.action { return a.kind.progressTitle }
         if !m.s.running { return "Stopped" }
-        if m.s.softwareOnly { return "Running, software only" }
+        if m.s.modePending { return "Restart needed" }
+        if m.s.softwareOnly { return "Running" }
         if m.s.deviceConnected, let d = m.s.device { return "Syncing with \(d)" }
         return "Running, no display connected"
     }
@@ -23,13 +26,12 @@ struct GeneralPane: View {
     }
     var baseDetail: String {
         if !m.s.running {
+            if m.s.usageOnly { return "Usage updates are paused." }
             return m.s.softwareOnly ? "Sessions and usage are not being updated." : "The display is not being updated."
         }
-        if m.s.softwareOnly {
-            return m.s.hostSoftwareOnly == false
-                ? "Restart Deckhand to stop looking for a display."
-                : "Sessions and usage in the menu bar. No display is looked for."
-        }
+        if m.s.modePending { return "Restart Deckhand to apply \(m.s.mode.rawValue)." }
+        if m.s.usageOnly { return "Checking usage in the background." }
+        if m.s.softwareOnly { return "Updating usage and sessions in the menu bar." }
         if m.s.deviceConnected, let d = m.s.device {
             return m.linkText(d).map { "Connected over \($0)." } ?? "Connected."
         }
@@ -70,17 +72,28 @@ struct GeneralPane: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
 
-            // SOFTWARE ONLY (DisplayMode): for someone with no Deckhand board. Off, the
-            // host never opens a USB port or starts Bluetooth, and nothing asks for a
-            // display. A change restarts the host, which reads it at startup.
             Section {
-                DescribedToggle(
-                    title: "I have a Deckhand display",
-                    detail: m.s.softwareOnly
-                        ? "Off: software only. Deckhand tracks your sessions and usage in the menu bar, and never opens a USB port or uses Bluetooth. Turning this on restarts Deckhand."
-                        : "Deckhand looks for one over USB and Bluetooth. Turn this off to use Deckhand without a display; that restarts Deckhand.",
-                    isOn: Binding(get: { !m.s.softwareOnly }, set: { m.app?.setSoftwareOnly(!$0) }))
-                    .disabled(m.action != nil)
+                Picker("Mode", selection: Binding(get: { m.s.mode }, set: { mode in
+                    modeError = m.app?.setMode(mode)
+                })) {
+                    ForEach(DisplayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                }
+                .labelsHidden().pickerStyle(.segmented).disabled(m.action != nil)
+                Text(m.s.mode.detail).fixedSize(horizontal: false, vertical: true)
+                if let modeError {
+                    Text("Could not save the mode. \(modeError)").foregroundStyle(.orange)
+                }
+                Button("Choose agents and accounts…") { m.app?.showSettings(pane: .agents) }
+                    .buttonStyle(.link)
+                if isBundled && !m.s.usageOnly && m.hooks == .notInstalled && m.agentsOn[.claude] != false {
+                    Button("Set up Claude Code sessions…") { m.app?.showSettings(pane: .claude) }
+                        .buttonStyle(.link)
+                }
+            } header: {
+                Text("Mode")
+            } footer: {
+                Text("Changing modes restarts a running host. Installed hooks stay in place.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section {
@@ -92,21 +105,23 @@ struct GeneralPane: View {
                     isOn: Binding(get: { m.login }, set: { m.app?.setLaunchAtLogin($0) }))
             }
 
-            Section("When a session needs you") {
-                // No display, nothing to answer on.
-                if !m.s.softwareOnly {
-                    DescribedToggle(
-                        title: "Answer prompts on the display",
-                        detail: m.s.running
-                            ? "Approve or deny from the device. Claude Code's own dialog stays open, and whichever answers first wins."
-                            : "Available while Deckhand is running.",
-                        isOn: Binding(get: { m.s.remoteAnswer }, set: { m.app?.setRemoteAnswer($0) }))
-                        .disabled(!m.s.running)
-                }
-                Picker("Sound", selection: Binding(get: { m.sound }, set: { m.app?.setAskSound($0) })) {
-                    Text("None").tag("")
-                    Divider()
-                    ForEach(ASK_SOUNDS, id: \.self) { Text($0).tag($0) }
+            if !m.s.usageOnly {
+                Section("When a session needs you") {
+                    // No display, nothing to answer on.
+                    if !m.s.softwareOnly {
+                        DescribedToggle(
+                            title: "Answer prompts on the display",
+                            detail: m.s.running
+                                ? "Approve or deny from the device. Claude Code's own dialog stays open, and whichever answers first wins."
+                                : "Available while Deckhand is running.",
+                            isOn: Binding(get: { m.s.remoteAnswer }, set: { m.app?.setRemoteAnswer($0) }))
+                            .disabled(!m.s.running)
+                    }
+                    Picker("Sound", selection: Binding(get: { m.sound }, set: { m.app?.setAskSound($0) })) {
+                        Text("None").tag("")
+                        Divider()
+                        ForEach(ASK_SOUNDS, id: \.self) { Text($0).tag($0) }
+                    }
                 }
             }
         }
@@ -153,7 +168,7 @@ struct MenuBarPane: View {
                     .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(size == .automatic ? "Automatic" : tier.title)
-                    Text(size == .automatic ? "Fits itself to the space in the menu bar." : tier.detail)
+                    Text(size == .automatic ? "Fits itself to the space in the menu bar." : (m.s.usageOnly ? tier.usageDetail : tier.detail))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -171,7 +186,11 @@ struct MenuBarPane: View {
     var body: some View {
         Form {
             Section {
-                ForEach(BarSize.allCases, id: \.self) { sizeRow($0) }
+                ForEach(BarSize.allCases, id: \.self) { size in
+                    // With no sessions Full and Compact draw exactly the same thing.
+                    let duplicate: BarSize = m.barSize == .full ? .compact : .full
+                    if !m.s.usageOnly || size != duplicate { sizeRow(size) }
+                }
             } header: {
                 Text("Size")
             } footer: {
@@ -179,21 +198,24 @@ struct MenuBarPane: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Section {
-                DescribedToggle(title: "Session counts", detail: "\u{25CB} waiting on you, \u{25CF} working.", isOn: toggle(.sessions))
-                DescribedToggle(title: "Needs-input count", detail: "\u{25A0} and how many sessions are waiting for your answer.", isOn: toggle(.asking))
-            } header: {
-                Text("Beside the icon")
-            } footer: {
-                // The three usage switches moved to Agents, beside each agent's On switch.
-                Text("Each agent's usage column is switched on the Agents pane.")
-                    .font(.caption).foregroundStyle(.secondary)
+            if !m.s.usageOnly {
+                Section {
+                    DescribedToggle(title: "Session counts", detail: "\u{25CB} waiting on you, \u{25CF} working.", isOn: toggle(.sessions))
+                    DescribedToggle(title: "Needs-input count", detail: "\u{25A0} and how many sessions are waiting for your answer.", isOn: toggle(.asking))
+                } header: {
+                    Text("Beside the icon")
+                } footer: {
+                    // The three usage switches moved to Agents, beside each agent's On switch.
+                    Text("Each agent's usage column is switched on the Agents pane.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
-
             Section {
-                DescribedToggle(title: "Hide usage and session counts while a display is connected",
-                                detail: "The display already shows them. The needs-input count stays.", isOn: toggle(.onlyOffline))
-                    .disabled(!mirrorsOn)
+                if !m.s.softwareOnly {
+                    DescribedToggle(title: "Hide usage and session counts while a display is connected",
+                                    detail: "The display already shows them. The needs-input count stays.", isOn: toggle(.onlyOffline))
+                        .disabled(!mirrorsOn)
+                }
                 DescribedToggle(title: "Colourful icon", detail: "Off follows the menu bar's own colour, light or dark.",
                                 isOn: Binding(get: { m.colourful }, set: { m.app?.setColourfulIcon($0) }))
             }
@@ -209,6 +231,13 @@ struct AgentsPane: View {
     @ObservedObject var m: SettingsModel
 
     func detail(_ a: AgentSwitch) -> String {
+        if m.s.usageOnly {
+            switch a {
+            case .claude: return "Check the 5-hour and weekly limits for your Claude accounts."
+            case .codex: return "Read limits from the Codex CLI and recent local usage records without spending a model turn."
+            case .antigravity: return "Check limits through the Antigravity app or the agy CLI."
+            }
+        }
         switch a {
         case .claude: return "Usage (5-hour and 7-day), token counts and Claude Code sessions."
         case .codex: return "Codex usage and sessions. Off also stops Deckhand asking Codex for its figure every five minutes."
@@ -265,7 +294,9 @@ struct AgentsPane: View {
                                    menu: Binding(get: { m.agentsInMenu[a] ?? true },
                                                  set: { m.app?.setAgentInMenu(a, $0) }))
                             .disabled(!on)
-                        ForEach(others, id: \.key) { x in
+                        ForEach(others.filter { x in
+                            !m.folders.contains { $0.agent == a.rawValue && m.s.folderStatus[$0.id]?.key == x.key }
+                        }, id: \.key) { x in
                             AccountRow(name: x.label, detail: accountDetail(x),
                                        bar: Binding(get: { m.accountPrefs[x.prefKey(.bar)] ?? x.shown(.bar) },
                                                     set: { m.app?.setAccountShown(x, .bar, $0) }),
@@ -274,6 +305,7 @@ struct AgentsPane: View {
                                 .disabled(!on)
                         }
                     }
+                    if a != .antigravity { AccountFolders(m: m, agent: a, enabled: on) }
                 } header: {
                     Text(a.title)
                 } footer: {
@@ -281,8 +313,8 @@ struct AgentsPane: View {
                         Text("Off: Deckhand does not read \(a.title) at all, and shows nothing of it in the menu bar, the menu or on the display.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if !others.isEmpty {
-                        Text("Other accounts show on this Mac only. The display shows each Mac's \(a == .claude ? "default" : "signed-in") account."
+                    } else if a != .antigravity {
+                        Text("Link a signed-in \(a == .claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME") folder to see its limits on this Mac. Unlinking keeps your login and automatic discovery."
                              + (others.count > MAX_EXTRA_ACCOUNTS ? " At most \(MAX_EXTRA_ACCOUNTS) other accounts fit in the menu and beside the icon." : ""))
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -331,7 +363,7 @@ struct DevicesPane: View {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Software only")
-                        Text("Deckhand is not looking for a display. Turn on \u{201C}I have a Deckhand display\u{201D} in General to connect or pair one.")
+                        Text("Deckhand is not looking for a display. Choose Deckhand Display in General to connect or pair one.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 2)
@@ -442,6 +474,9 @@ struct ClaudePane: View {
                     isBundled ? "Claude Code reports every session to Deckhand, running on Deckhand's own Node."
                               : "Claude Code reports every session to Deckhand, through the released app's Node.")
         case .notInstalled:
+            if m.s.usageOnly {
+                return ("info.circle.fill", .secondary, "Optional", "Usage Only works without Claude Code hooks.")
+            }
             return ("exclamationmark.circle.fill", .orange, "Not installed",
                     "Sessions will not appear on the display or in the menu until the hooks are installed.")
         case .fromSource:

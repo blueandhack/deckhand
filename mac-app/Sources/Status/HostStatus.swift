@@ -24,6 +24,7 @@ struct HostStatus {
     /// A tick line was found, so the figures below are readings. False just after the log
     /// rotates or a host starts - which is not the same as "there are none".
     var hasTick = false
+    var awaitingGemini = false
     /// These are the LAST figures, held while the host is briefly silent (StatusHold).
     var catchingUp = false
     /// The process that wrote the heartbeat. A Restart is finished when this
@@ -33,8 +34,11 @@ struct HostStatus {
     /// Software-only mode (DisplayMode): what the person CHOSE, from the file, and what
     /// the running host STARTED IN, from its heartbeat (nil from a host older than the
     /// mode, or none running). They differ only between a change and its restart.
-    var softwareOnly = false
-    var hostSoftwareOnly: Bool? = nil
+    var mode = DisplayMode.display
+    var softwareOnly: Bool { mode != .display }
+    var usageOnly: Bool { mode == .usage }
+    var hostMode: DisplayMode?
+    var modePending: Bool { running && (hostMode.map { $0 != mode } ?? usageOnly) }
     // Quota as NUMBERS, where this used to keep one pre-formatted string. The
     // menu now draws a bar and a humanised reset time, and neither can be
     // recovered from "13%" after the fact.
@@ -54,6 +58,7 @@ struct HostStatus {
     // account that is not the signed-in one (host/codex-accounts.mjs). The fields above
     // stay each agent's main account's.
     var accounts: [UsageAccount] = []
+    var folderStatus: [String: FolderStatus] = [:]
     // Codex's window LENGTH in minutes, which the two Claude windows do not need
     // (300 and 10080 are fixed by the plan) and this one does: it is whatever
     // Codex's own rate_limits reported, 7d on a Plus plan and not guaranteed
@@ -132,12 +137,25 @@ func tail(_ path: String, _ maxBytes: Int) -> String? {
     let start = end > UInt64(maxBytes) ? end - UInt64(maxBytes) : 0
     try? fh.seek(toOffset: start)
     guard let data = try? fh.readToEnd() else { return nil }
-    return String(data: data, encoding: .utf8)
+    return String(decoding: data, as: UTF8.self) // the first byte can be mid-character
+}
+
+// Ignore an in-progress write. A healthy heartbeat can coexist with a failed
+// usage read, so don't repeat a frozen tick as if it were a live measurement.
+func latestTick(_ text: String, now: Date = Date()) -> Substring? {
+    guard let end = text.lastIndex(of: "\n") else { return nil }
+    for full in text[..<end].split(separator: "\n").reversed() where full.hasPrefix("5h=") {
+        let prefix = full.prefix { $0 != "[" }
+        if let stamp = field(prefix, "measuredAt=").flatMap(Double.init),
+           abs(now.timeIntervalSince1970 - stamp / 1000) > 15 { return nil }
+        return full
+    }
+    return nil
 }
 
 func readStatus() -> HostStatus {
     var s = HostStatus()
-    s.softwareOnly = DisplayMode.softwareOnly
+    s.mode = DisplayMode.current
     if let attrs = try? FileManager.default.attributesOfItem(atPath: heartbeatPath),
        let m = attrs[.modificationDate] as? Date, Date().timeIntervalSince(m) < 12 {
         s.running = true
@@ -155,7 +173,9 @@ func readStatus() -> HostStatus {
             s.macTagSource = (obj["macTagSource"] as? String) ?? ""
             s.macTagAuto = (obj["macTagAuto"] as? String) ?? ""
             s.ble = obj["ble"] as? String
-            s.hostSoftwareOnly = obj["softwareOnly"] as? Bool
+            if let soft = obj["softwareOnly"] as? Bool {
+                s.hostMode = soft ? ((obj["usageOnly"] as? Bool) == true ? .usage : .sessions) : .display
+            }
             for l in (obj["links"] as? [[String: Any]]) ?? [] {
                 if let id = l["link"] as? String { s.links.append((id, (l["device"] as? String) ?? "")) }
             }
@@ -178,33 +198,32 @@ func readStatus() -> HostStatus {
             }
         }
     }
-    // 32KB, not 8KB: a tick line now yields its whole sessions array and six
-    // sessions with titles and prompts runs to a couple of KB, so the smaller
-    // window held only a line or two - and a truncated oldest line is why this
-    // scans from the END for one that is complete.
-    if s.running, let t = tail(logPath, 32768) {
-        for full in t.split(separator: "\n").reversed() where full.hasPrefix("5h=") {
-            s.hasTick = true
-            // Every field but the sessions is read from the line WITHOUT the
-            // sessions JSON, so no key can be matched inside a title (tickFields).
-            let line = tickFields(full)
-            if let (pct, reset) = pctReset(line, "5h=") { s.pct5h = pct; s.reset5h = reset }
-            if let (pct, reset) = pctReset(line, "7d=") { s.pct7d = pct; s.reset7d = reset }
-            if let (pct, reset) = pctReset(line, "codex=") { s.cxPct = pct; s.cxReset = reset }
-            s.cxWinMin = codexWindowMin(line)
-            if let (pct, reset) = pctReset(line, "codex2=") { s.cx2Pct = pct; s.cx2Reset = reset }
-            s.cx2WinMin = codexWindowMin(line, key: "codex2=")
-            s.quotaAgeSec = field(line, "qage=").flatMap { Int($0) }
-            s.cxAgeSec = field(line, "cxage=").flatMap { Int($0) }
-            s.gemini = parseGeminiQuota(field(line, "gmq=") ?? "")
-            s.gmAgeSec = field(line, "gmage=").flatMap { Int($0) }
-            s.accounts = parseUsageAccounts(field(line, "accts=") ?? "")
-            s.via = field(line, "via=")
-            s.sessions = extractSessions(full)
-            if let r = line.range(of: "sessions("), let close = line[r.upperBound...].firstIndex(of: ")") {
-                s.sessionsTotal = Int(line[r.upperBound..<close]) ?? s.sessions.count
-            }
-            break
+    // Most Usage Only lines fit in 4KB. Fall back for long account lists
+    // and for session mode, which can include several KB of titles.
+    guard s.running else { return s }
+    let short = s.usageOnly ? tail(logPath, 4096).flatMap { latestTick($0) } : nil
+    if let full = short ?? tail(logPath, 32768).flatMap({ latestTick($0) }) {
+        s.hasTick = true
+        // Every field but the sessions is read from the line WITHOUT the
+        // sessions JSON, so no key can be matched inside a title (tickFields).
+        let line = tickFields(full)
+        if let (pct, reset) = pctReset(line, "5h=") { s.pct5h = pct; s.reset5h = reset }
+        if let (pct, reset) = pctReset(line, "7d=") { s.pct7d = pct; s.reset7d = reset }
+        if let (pct, reset) = pctReset(line, "codex=") { s.cxPct = pct; s.cxReset = reset }
+        s.cxWinMin = codexWindowMin(line)
+        if let (pct, reset) = pctReset(line, "codex2=") { s.cx2Pct = pct; s.cx2Reset = reset }
+        s.cx2WinMin = codexWindowMin(line, key: "codex2=")
+        s.quotaAgeSec = field(line, "qage=").flatMap { Int($0) }
+        s.cxAgeSec = field(line, "cxage=").flatMap { Int($0) }
+        s.gemini = parseGeminiQuota(field(line, "gmq=") ?? "")
+        s.gmAgeSec = field(line, "gmage=").flatMap { Int($0) }
+        s.folderStatus = FolderStatus.parse(field(line, "profiles=") ?? "")
+        s.accounts = parseUsageAccounts(field(line, "accts=") ?? "")
+        s.via = field(line, "via=")
+        if s.usageOnly { return s } // an older tick can still have sessions during a restart
+        s.sessions = extractSessions(full)
+        if let r = line.range(of: "sessions("), let close = line[r.upperBound...].firstIndex(of: ")") {
+            s.sessionsTotal = Int(line[r.upperBound..<close]) ?? s.sessions.count
         }
     }
     return s
@@ -239,14 +258,22 @@ func pctReset(_ line: Substring, _ key: String) -> (Int, Int?)? {
     let token = rest.prefix { !$0.isWhitespace }
     guard let pctEnd = token.firstIndex(of: "%"), let raw = Double(token[..<pctEnd]), raw.isFinite
     else { return nil }
+    guard (0...100).contains(raw.rounded()) else { return nil }
     let pct = Int(raw.rounded())
     var reset: Int? = nil
-    let after = rest[rest.index(after: pctEnd)...]
-    if let rr = after.prefix(24).range(of: "(resets "),
-       let close = after[rr.upperBound...].firstIndex(of: ")") {
-        reset = Int(after[rr.upperBound..<close].dropLast())   // "176m" -> 176
+    // Only a clause adjacent to this token belongs to it. A missing reset
+    // must never borrow the next account's clock.
+    let after = rest[token.endIndex...]
+    if after.hasPrefix(" (resets "), let end = after.range(of: "m)") {
+        reset = resetMinutes(after[..<end.lowerBound].dropFirst(" (resets ".count))
     }
     return (pct, reset)
+}
+
+// Bounds keep malformed log values out of the pace and date arithmetic.
+private func resetMinutes(_ text: Substring) -> Int? {
+    guard let n = Int(text), (0...Int(Int32.max)).contains(n) else { return nil }
+    return n
 }
 
 /// One of the Gemini app's quota GROUPS ("Gemini Models", "Gemini 4 Argon", "Claude
@@ -316,7 +343,8 @@ func parseUsageAccounts(_ v: String) -> [UsageAccount] {
             let f = p.split(separator: ":", omittingEmptySubsequences: false)
             if f.count == 2, f[0] == "age" { a.ageSec = Int(f[1]); continue }
             guard f.count == 3, let m = Int(f[0]), m > 0 else { continue }
-            a.windows.append(UsageWindow(min: m, pct: Int(f[1]), reset: Int(f[2])))
+            let pct = Int(f[1]).flatMap { (0...100).contains($0) ? $0 : nil }
+            a.windows.append(UsageWindow(min: m, pct: pct, reset: resetMinutes(f[2])))
         }
         return a.windows.contains { $0.pct != nil } ? a : nil
     }
@@ -326,7 +354,7 @@ func parseUsageAccounts(_ v: String) -> [UsageAccount] {
 /// windowMinutes reads them, so the two sides agree on any window the app adds.
 func geminiWindowMinutes(_ w: String) -> Int? {
     if w == "weekly" { return WINDOW_7D_MIN }
-    guard let unit = w.last, let n = Int(w.dropLast()), n > 0 else { return nil }
+    guard let unit = w.last, let n = Int(w.dropLast()), n > 0, n <= Int.max / 1440 else { return nil }
     return unit == "d" ? n * 1440 : (unit == "h" ? n * 60 : nil)
 }
 
@@ -340,8 +368,8 @@ func parseGeminiQuota(_ v: String) -> [GeminiGroup] {
         guard let name = parts.first else { return nil }
         let buckets: [GeminiGroup.Bucket] = parts.dropFirst().compactMap { b in
             let f = b.split(separator: ":", omittingEmptySubsequences: false)
-            guard f.count == 3, let pct = Int(f[1]) else { return nil }
-            return .init(window: String(f[0]), pct: pct, reset: Int(f[2]))
+            guard f.count == 3, let pct = Int(f[1]), (0...100).contains(pct) else { return nil }
+            return .init(window: String(f[0]), pct: pct, reset: resetMinutes(f[2]))
         }
         return buckets.isEmpty ? nil : GeminiGroup(name: name.replacingOccurrences(of: "_", with: " "), buckets: buckets)
     }
@@ -373,7 +401,7 @@ func codexWindowMin(_ line: Substring, key: String = "codex=") -> Int? {
     // than "up to the first d", which would happily swallow a `h` into the number.
     let body = after.dropFirst()
     let digits = body.prefix { $0.isNumber }
-    guard let n = Int(digits), n > 0, let unit = body.dropFirst(digits.count).first else { return nil }
+    guard let n = Int(digits), n > 0, n <= Int.max / 1440, let unit = body.dropFirst(digits.count).first else { return nil }
     switch unit {
     case "d": return n * 1440
     case "h": return n * 60

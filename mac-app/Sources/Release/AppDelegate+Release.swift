@@ -120,7 +120,11 @@ extension AppDelegate {
 
     func presentSetup(forceHooks: Bool) {
         if setup == nil { setup = SetupFlow(app: self) }
-        if forceHooks { SetupFlow.hooksDecided = false }
+        setup?.explicitlyRequestedHooks = forceHooks
+        if forceHooks {
+            setup?.choosingMode = false
+            SetupFlow.hooksDecided = false
+        }
         setup?.show()
     }
 

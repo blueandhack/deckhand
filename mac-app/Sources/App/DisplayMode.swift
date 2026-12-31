@@ -1,44 +1,50 @@
 import Foundation
 
-// MARK: - Software only: Deckhand with no display
-//
-// Asked for 2026-12-21: "a new mode, will not show waiting for a display, so software
-// only". Someone without the board still gets sessions and usage in the menu bar, and
-// the menu should not spend its first line asking them to plug in hardware they do not
-// own.
-//
-// THE FILE IS THE TRUTH, as with the Agents switches: ~/.claude/deckhand-display.json,
-// `{"display":false}`, read by the host at startup (host/display-mode.mjs) - there it
-// means no USB port is opened and Bluetooth is never started. Only a literal `false` is
-// software only; absent or malformed is a display, as before the file existed.
-//
-// The host reads it ONCE, so changing it restarts the host (setSoftwareOnly in
-// AppDelegate), and the heartbeat's `softwareOnly` says which mode the RUNNING host
-// started in - HostStatus.hostSoftwareOnly.
+// The app writes this file atomically and restarts a running host. The two
+// original values keep their meanings, including for an older host.
+enum DisplayMode: String, CaseIterable {
+    case usage = "Usage Only"
+    case sessions = "Usage & Sessions"
+    case display = "Deckhand Display"
 
-enum DisplayMode {
-    static let filePath = (NSHomeDirectory() as NSString).appendingPathComponent(".claude/deckhand-display.json")
-
-    /// For --menu-dump / previews: the argument domain (`-softwareOnly YES`) wins over the
-    /// file, so a preview never has to write the file a running host reads.
-    static var softwareOnly: Bool {
-        if let v = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["softwareOnly"] {
-            return (v as? Bool) ?? ((v as? String).map { ["yes", "true", "1"].contains($0.lowercased()) } ?? false)
+    var detail: String {
+        switch self {
+        case .usage: return "See limits and reset times in the menu bar. No session list, alerts, USB or Bluetooth. No hooks required."
+        case .sessions: return "See usage and live sessions in the menu bar, with optional alerts. No USB or Bluetooth."
+        case .display: return "Show usage and sessions on your Mac and a Deckhand display. Connect over USB or Bluetooth."
         }
-        guard let data = FileManager.default.contents(atPath: filePath),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        // `as? Bool` alone would also take a JSON 0 for false (NSNumber bridges); the
-        // host takes only a literal false, so check it is a real boolean.
-        guard let n = obj["display"] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return false }
-        return n.boolValue == false
     }
 
-    /// Writes the file atomically, so the host never reads half of it. Returns an error
-    /// string for the caller to show, or nil.
-    @discardableResult
-    static func write(softwareOnly: Bool) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: ["display": !softwareOnly], options: [.sortedKeys])
+    static let filePath = (NSHomeDirectory() as NSString).appendingPathComponent(".claude/deckhand-display.json")
+
+    static func parse(_ data: Data) -> Self {
+        // NSNumber also bridges JSON 0/1 to Bool. Match the host's strict booleans.
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .display }
+        func flag(_ key: String) -> Bool? {
+            guard let n = obj[key] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+            return n.boolValue
+        }
+        guard flag("display") == false else { return .display }
+        return flag("usageOnly") == true ? .usage : .sessions
+    }
+
+    static var current: Self {
+        // A preview never writes the person's file.
+        let d = UserDefaults.standard
+        let args = d.volatileDomain(forName: UserDefaults.argumentDomain)
+        if args["usageOnly"] != nil && d.bool(forKey: "usageOnly") { return .usage }
+        if args["softwareOnly"] != nil { return d.bool(forKey: "softwareOnly") ? .sessions : .display }
+        return FileManager.default.contents(atPath: filePath).map(parse) ?? .display
+    }
+
+    var flags: [String: Bool] {
+        self == .usage ? ["display": false, "usageOnly": true] : ["display": self == .display]
+    }
+
+    func write() -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: flags, options: [.sortedKeys])
         else { return "could not encode the setting" }
+        let filePath = Self.filePath
         do {
             try FileManager.default.createDirectory(atPath: (filePath as NSString).deletingLastPathComponent,
                                                     withIntermediateDirectories: true)

@@ -74,6 +74,12 @@ final class SettingsModel: ObservableObject {
     @Published var agentsOn: [AgentSwitch: Bool] = [:]
     @Published var agentsInMenu: [AgentSwitch: Bool] = [:]
     // Per OTHER account (AccountPlace): its two choices, keyed by UsageAccount.prefKey.
+    @Published var folders: [AccountFolder] = []
+    var folderError: String?
+    init() {
+        do { folders = try AccountFolder.load() }
+        catch { folderError = "Could not load account folders. " + error.localizedDescription }
+    }
     @Published var accountPrefs: [String: Bool] = [:]
     @Published var sound = ""
     @Published var colourful = true

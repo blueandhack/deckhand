@@ -12,7 +12,8 @@
 //     `stateChange` listener (startBle()) or scan, so not calling startBle() means
 //     Bluetooth is never touched - no permission prompt, no radio scan.
 //   - refuses PAIRSCAN / PAIRSTART BY NAME, since both need the radio.
-// Sessions, usage polling, the hooks and the menu bar all run exactly as before.
+// With "usageOnly":true as well, skip session and device-only work. Older
+// hosts still see display:false, so downgrading never turns hardware on.
 //
 // READ AT STARTUP, NOT EVERY TICK, unlike deckhand-agents.json: going software-only
 // at run time would mean tearing down live USB and BLE links, and coming back would
@@ -31,22 +32,21 @@ import path from "node:path";
 
 export const DISPLAY_FILE = path.join(os.homedir(), ".claude", "deckhand-display.json");
 
-export function parseSoftwareOnly(text) {
-  let o;
+const withDisplay = { softwareOnly: false, usageOnly: false };
+
+export function parseDisplayMode(text) {
   try {
-    o = JSON.parse(text);
-  } catch {
-    return false;
-  }
-  if (!o || typeof o !== "object" || Array.isArray(o)) return false;
-  return o.display === false;
+    const o = JSON.parse(text);
+    if (o?.display === false) return { softwareOnly: true, usageOnly: o.usageOnly === true };
+  } catch {}
+  return withDisplay;
 }
 
-export function readSoftwareOnly(file = DISPLAY_FILE) {
+export function readDisplayMode(file = DISPLAY_FILE) {
   try {
-    return parseSoftwareOnly(readFileSync(file, "utf8"));
+    return parseDisplayMode(readFileSync(file, "utf8"));
   } catch {
-    return false;
+    return withDisplay;
   }
 }
 
@@ -54,4 +54,4 @@ export function readSoftwareOnly(file = DISPLAY_FILE) {
 // line and the pairing block's error (which the Pair window shows) say the same.
 export const SOFTWARE_ONLY_PAIR_REFUSAL =
   "Deckhand is in software-only mode, so it does not use Bluetooth. " +
-  "Turn on \"I have a Deckhand display\" in Settings > General first.";
+  "Choose Deckhand Display in Settings > General first.";

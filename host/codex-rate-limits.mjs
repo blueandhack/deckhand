@@ -49,9 +49,9 @@ export function toRateLimits(result) {
 
 /// One read: { rl, account }. Rejects with a named cause; the child never outlives it.
 /// `account` is a raw id - callers must not log it.
-export function readCodexRateLimits({ bin, args = ["app-server"], cwd, timeoutMs = CODEX_READ_TIMEOUT_MS }) {
+export function readCodexRateLimits({ bin, args = ["app-server"], cwd, home, timeoutMs = CODEX_READ_TIMEOUT_MS }) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(bin, args, { cwd, env: home ? { ...process.env, CODEX_HOME: home } : process.env, stdio: ["pipe", "pipe", "ignore"] });
     let buf = "";
     let settled = false;
     const finish = (err, value) => {

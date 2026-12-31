@@ -16,9 +16,23 @@ struct StatusHold {
     static let limit: TimeInterval = 45
     private var last: HostStatus?
     private var lastAt: TimeInterval = 0
+    private var geminiDeadline: TimeInterval = 0
 
     mutating func step(_ live: HostStatus, now: TimeInterval, expected: Bool) -> HostStatus {
-        if live.running && live.hasTick { last = live; lastAt = now; return live }
+        if last?.mode != live.mode { last = nil } // never hold session data across a mode switch
+        if live.running && live.hasTick {
+            var next = live
+            // The CLI reports a few seconds after the first tick. Keep the
+            // column's space through a restart without replaying old numbers.
+            if live.gemini.isEmpty, let previous = last,
+               (!previous.gemini.isEmpty || previous.awaitingGemini), AgentSwitch.antigravity.on {
+                if !previous.gemini.isEmpty { geminiDeadline = now + Self.limit }
+                next.awaitingGemini = now < geminiDeadline
+            }
+            last = next
+            lastAt = now
+            return next
+        }
         guard expected, var held = last, now - lastAt < Self.limit else {
             if !live.running { last = nil }
             return live
@@ -27,8 +41,8 @@ struct StatusHold {
             // Back, but with no tick line yet: the connection is live, the figures held.
             held.pid = live.pid
             held.deviceConnected = live.deviceConnected
-            held.softwareOnly = live.softwareOnly
-            held.hostSoftwareOnly = live.hostSoftwareOnly
+            held.hostMode = live.hostMode
+            held.catchingUp = live.pid == last?.pid
         } else {
             held.catchingUp = true
         }

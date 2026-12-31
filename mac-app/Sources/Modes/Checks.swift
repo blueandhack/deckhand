@@ -511,21 +511,21 @@ func modePaceCheck() {
         }
 
         // SOFTWARE ONLY (DisplayMode): no display is expected, so nothing waits for one.
-        // The mode is set in the VOLATILE argument domain - DisplayMode.softwareOnly reads
+        // The mode is set in the VOLATILE argument domain - DisplayMode.current reads
         // it ahead of the file - so a check never writes the file a running host reads.
         do {
             let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
             defer { UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
             var st = HostStatus(); st.running = true
             eq(barBoatStyle(st), .outline, "with a display expected and none connected, the boat is hollow")
-            st.softwareOnly = true
+            st.mode = .sessions
             eq(barBoatStyle(st), .solid, "software only and running: the boat is solid - nothing is missing")
             st.running = false
             eq(barBoatStyle(st), .outline, "software only and stopped: hollow, as any stopped host")
             for soft in [true, false] {
                 UserDefaults.standard.setVolatileDomain(saved.merging(["softwareOnly": soft], uniquingKeysWith: { $1 }),
                                                         forName: UserDefaults.argumentDomain)
-                eq(DisplayMode.softwareOnly, soft, "the argument domain decides the mode for a check (\(soft))")
+                eq(DisplayMode.current != .display, soft, "the argument domain decides the mode for a check (\(soft))")
                 let d = AppDelegate()
                 d.dryRun = true
                 _ = d.buildMenu()
@@ -539,6 +539,104 @@ func modePaceCheck() {
                     eq(d.pairItem.isHidden, false, "with a display: the Pair New Device row is there")
                 }
             }
+        }
+
+        // Usage Only must be reversible without changing any per-agent switches.
+        do {
+            for mode in DisplayMode.allCases {
+                let data = try! JSONSerialization.data(withJSONObject: mode.flags)
+                eq(DisplayMode.parse(data), mode, "mode file round trip for \(mode)")
+            }
+            eq(DisplayMode.parse(Data(#"{"display":false}"#.utf8)), .sessions, "old software-only file keeps sessions")
+            eq(DisplayMode.parse(Data(#"{"display":0,"usageOnly":true}"#.utf8)), .display, "0 is not a display switch")
+            eq(DisplayMode.parse(Data(#"{"display":false,"usageOnly":1}"#.utf8)), .sessions, "only true hides sessions")
+            eq(pctReset("codex=23% codex2=7%/7d (resets 120m)", "codex=")?.1, nil, "no borrowed reset time")
+            eq(pctReset("5h=1e80%", "5h=")?.0, nil, "an invalid reading cannot crash the menu")
+            eq(quotaRow(300, 42, nil, stale: false).1.contains("58% left"), true, "tooltip shows allowance left")
+            let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
+            let prefs: [String: Any] = ["menuShow.claude": true, "menuShow.codex": false, "usageOnly": true,
+                                        "acctMenu.codex.deadbeef": true, "barShowSessions": true, "barShowAsking": true]
+            UserDefaults.standard.setVolatileDomain(saved.merging(prefs) { _, new in new }, forName: UserDefaults.argumentDomain)
+            let d = AppDelegate()
+            d.dryRun = true
+            let menu = d.buildMenu()
+            var s = HostStatus()
+            s.mode = DisplayMode.current
+            s.running = true
+            s.hostMode = .usage
+            let headline = { d.statusLine.attributedTitle?.string ?? "" }
+            d.renderMenu(s, running: true)
+            eq(headline().contains("Checking"), true, "usage only is waiting for the first tick")
+            s.hasTick = true
+            s.sessions = [SessionRow(status: "asking"), SessionRow(status: "working")]
+            s.sessionsTotal = 9
+            s.voiceText = "sample"
+            s.cxPct = 99; s.cxAgeSec = 5
+            d.renderMenu(s, running: true)
+            eq(headline(), "No usage to show", "hidden account cannot win the summary")
+            eq(!d.chooseAgents.isHidden && d.chooseAgents.isEnabled && d.chooseAgents.action != nil, true,
+               "empty menu has an action to choose agents")
+            eq(d.sessionRows.isEmpty, false, "the menu has activity controls to test")
+            eq(([d.pairItem, d.voiceHeader, d.voiceHeard, d.sessionsHeader, d.moreSessions] + d.sessionRows).allSatisfy(\.isHidden),
+               true, "no pairing, voice, session or overflow rows")
+            eq(barModel(s, tier: .full).working + barModel(s, tier: .full).asking, 0, "no session counts")
+            eq(barModel(s, tier: .icon).dot, false, "no alert dot")
+            s.pct5h = 96; s.quotaAgeSec = QUOTA_STALE_SEC + 1
+            d.renderMenu(s, running: true)
+            eq(headline(), "Last known usage", "a stale reading is never a live warning")
+            s.accounts = parseUsageAccounts("codex/deadbeef/work|300:71:35|age:90")
+            d.renderMenu(s, running: true)
+            eq(headline().contains("Codex · work · 5-hour") && headline().contains("29% left"), true,
+               "a fresh other account wins over stale and hidden readings")
+            eq(d.deviceLine.attributedTitle?.string.contains("35m"), true, "the reset belongs to that exact account")
+            eq(d.claudeHeader.isEnabled && d.claudeHeader.action != nil, true, "readable heading opens settings")
+            s.quotaAgeSec = 1
+            d.renderMenu(s, running: true)
+            eq(headline().contains("4% left") && headline().contains("Claude"), true, "least remaining among fresh readings")
+            s.pct5h = 100
+            d.renderMenu(s, running: true)
+            eq(headline().contains("Limit reached"), true, "an exhausted limit is explicit")
+            s.catchingUp = true
+            d.renderMenu(s, running: false)
+            eq(headline().contains("catching up"), true, "a held snapshot cannot claim a fresh limit")
+            s.catchingUp = false
+            var h = StatusHold()
+            _ = h.step(s, now: 0, expected: true)
+            eq(h.step(HostStatus(), now: 1, expected: true).hasTick, false, "no held snapshot across a mode switch")
+            s.mode = .sessions
+            d.renderMenu(s, running: true)
+            eq(headline(), "Mode change pending", "wait for a matching host")
+            eq(!d.sessionsHeader.isHidden && !d.sessionRows[0].isHidden && !d.voiceHeader.isHidden, true,
+               "switching back restores activity")
+            d.refresh()
+            d.statusLine.attributedTitle = nil
+            d.menuNeedsUpdate(menu)
+            eq(!headline().isEmpty, true, "menu builds from the latest snapshot on demand")
+        }
+
+        do {
+            let t = Date(timeIntervalSince1970: 200)
+            let line = "5h=42% measuredAt=199000 sessions(0)=[] via=none"
+            eq(latestTick(line + "\n5h=1%", now: t).map(String.init), line, "a partial write cannot replace a complete tick")
+            eq(latestTick(line + "\n", now: t.addingTimeInterval(60)) == nil, true, "stuck log with a live heartbeat")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let folder = AccountFolder(agent: "codex", dir: "/test", label: "Work")
+            eq(try? AccountFolder.load(from: url), [], "missing account file means no links")
+            try? AccountFolder.save([folder], to: url)
+            eq(try? AccountFolder.load(from: url), [folder], "account links persist with their id")
+            var bad = folder
+            bad.label = "Work|bad"
+            eq(AccountFolder.nameProblem(bad, among: []) != nil, true, "delimiters cannot enter account labels")
+            let states = FolderStatus.parse("a:duplicate:deadbeef;b:ok:abcd1234;broken")
+            eq(states["a"]?.state, "duplicate", "duplicate login is visible")
+            eq(states["b"]?.key, "abcd1234", "link to the correct usage row")
+            let width = { (cell: BarCell) in
+                barImage(BarModel(quotas: [BarQuota(top: cell)]), boat: barBoatStyle(HostStatus()),
+                         colourful: false, height: 22).size.width
+            }
+            eq(width(BarCell(pct: 9)), width(BarCell(pct: 100, ahead: true)), "quota changes cannot resize the column")
         }
 
         // A SHORT SILENCE DOES NOT MOVE THE BAR (StatusHold).

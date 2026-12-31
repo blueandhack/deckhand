@@ -188,6 +188,15 @@ while IFS= read -r -d '' pb; do
   done
 done < <(find "$STAGE/node_modules" -type d -name prebuilds -print0)
 find "$STAGE/node_modules" -type d \( -name obj.target -o -name .deps \) -prune -exec rm -rf {} +
+# Native modules have already been built. Keep their licences and JS loaders,
+# drop build inputs and tests, then verify both native loaders below.
+NOBLE="$STAGE/node_modules/@abandonware/noble"
+rm -rf "$NOBLE"/{assets,examples,test,package-lock.json,lib/mac/src}
+if cmp -s "$NOBLE/build/Release/binding.node" "$NOBLE/lib/mac/native/binding.node"; then
+  rm -f "$NOBLE/lib/mac/native/binding.node"
+fi
+find "$STAGE/node_modules" -type f \
+  \( -name '*.h' -o -name '*.hpp' -o -name '*.cpp' -o -name '*.d.ts' -o -name '*.js.map' -o -name '*.gyp' \) -delete
 # A smoke test of the staged tree with the shipped (stripped) Node. NOT `import noble`: that
 # starts CoreBluetooth, and a Node with no Info.plist is killed by TCC on the spot
 # (CLAUDE.md, "THE HOST MUST RUN VIA DeckhandBLE.app"). Loading noble's native addon

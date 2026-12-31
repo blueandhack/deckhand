@@ -103,9 +103,13 @@ It is a notarized Mac app with the menu bar, the host and its own Node built in,
 Node, no Homebrew and no clone of this repo. It needs Apple Silicon and macOS 14 or later, and
 it updates itself through Sparkle.
 
-Open the DMG, drag Deckhand to **Applications**, open it, and follow the setup window. It asks
-before it changes Claude Code's settings, takes a backup first, and asks macOS for Bluetooth
-once.
+Open the DMG, drag Deckhand to **Applications**, open it, and follow the setup window.
+Deckhand asks before changing Claude Code's settings and backs them up first.
+
+**Just checking usage?** In builds with the new mode picker, choose **Usage Only** during
+setup or in **Settings › General**. Click the boat to see which limit is closest and when
+it resets. You can skip the hardware steps below. To [monitor multiple accounts](docs/guide/menu-bar.md#see-more-than-one-account),
+link existing Claude Code and Codex login folders under **Settings › Agents**.
 
 > **Alpha:** it has been tested end to end on the machine it was built on. Each release's notes
 > list what has not been verified yet.

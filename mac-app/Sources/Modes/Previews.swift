@@ -192,7 +192,7 @@ func modeSetupPreview() {
         let flow = SetupFlow(app: owner)
         flow.win.window.appearance = app.appearance
         let cases: [(String, SetupFlow.Step, SetupFlow.Phase)] = [
-            ("1-location", .location, .idle), ("2-conflict", .conflict, .idle), ("3-hooks", .hooks, .idle),
+            ("1-location", .location, .idle), ("2-conflict", .conflict, .idle), ("2-mode", .mode, .idle), ("3-hooks", .hooks, .idle),
             ("4-start", .start, .idle), ("5-prompting", .start, .prompting(Date())),
             ("6-ble-refused", .start, .bleRefused), ("7-handing-over", .done, .handingOver(Date())),
             ("8-done", .done, .idle), ("9-failed", .hooks, .failed("Installing the Claude Code hooks failed.\n\nerror: example output from the installer"))]
@@ -213,7 +213,8 @@ func modeSetupPreview() {
             img.lockFocus()
             NSColor.windowBackgroundColor.setFill()
             NSRect(origin: .zero, size: v.bounds.size).fill()
-            rep.draw(in: NSRect(origin: .zero, size: v.bounds.size))
+            rep.draw(in: NSRect(origin: .zero, size: v.bounds.size), from: .zero,
+                     operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
             img.unlockFocus()
             let out = (dir as NSString).appendingPathComponent("setup-\(name).png")
             if let tiff = img.tiffRepresentation, let bmp = NSBitmapImageRep(data: tiff) {
@@ -453,6 +454,15 @@ func modeAgentsPreview() {
     NSAppearance.current = app.appearance
     let model = SettingsModel()
     model.pull(readStatus(), bar: nil)
+    if CommandLine.arguments.contains("--sample-folders") {
+        let work = AccountFolder(agent: "codex", dir: NSHomeDirectory() + "/.codex-work", label: "Work")
+        let home = AccountFolder(agent: "claude", dir: NSHomeDirectory() + "/.claude-home", label: "Home")
+        model.folders = [work, home]
+        model.s.running = true
+        model.s.accounts = parseUsageAccounts("codex/deadbeef/Work|300:42:110|age:8")
+        model.s.folderStatus = [work.id: FolderStatus(state: "ok", key: "deadbeef"),
+                                home.id: FolderStatus(state: "duplicate", key: "12345678")]
+    }
     for name in ["current", "codex-off"] {
         if name == "codex-off" { model.agentsOn[.codex] = false }
         let h: CGFloat = 900
@@ -488,8 +498,10 @@ func modeGeneralPreview() {
     NSAppearance.current = app.appearance
     let model = SettingsModel()
     model.pull(readStatus(), bar: nil)
-    for soft in [false, true] {
-        model.s.softwareOnly = soft
+    for mode in DisplayMode.allCases {
+        model.s.mode = mode
+        model.s.hostMode = mode
+        let suffix = mode == .display ? "display" : (mode == .usage ? "usage-only" : "software-only")
         let panes: [(String, AnyView)] = [("general", AnyView(GeneralPane(m: model))), ("devices", AnyView(DevicesPane(m: model)))]
         for (pane, view) in panes {
             let h: CGFloat = 760
@@ -503,9 +515,9 @@ func modeGeneralPreview() {
             win.display()
             guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
             host.cacheDisplay(in: host.bounds, to: rep)
-            let out = (dir as NSString).appendingPathComponent("\(pane)-\(soft ? "software-only" : "display")\(dark ? "-dark" : "").png")
+            let out = (dir as NSString).appendingPathComponent("\(pane)-\(suffix)\(dark ? "-dark" : "").png")
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
-            print("== \(pane) \(soft ? "software only" : "display"): \(out)")
+            print("== \(pane) \(suffix): \(out)")
         }
     }
     exit(0)

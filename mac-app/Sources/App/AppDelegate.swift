@@ -13,14 +13,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let q7 = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let cxLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let cx2Line = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    // Section headers (disabled: they are chrome, and dim is what says so), the
-    // separator under usage that hides with it, and the "N more" row.
-    // REAL section headers (macOS 14), so VoiceOver announces them as headers; each
-    // keeps an attributed title for its right-hand note. Measured: one built this
-    // way draws exactly like the system's own - dim is the platform's header style.
-    let claudeHeader = NSMenuItem.sectionHeader(title: "Claude")
-    let codexHeader = NSMenuItem.sectionHeader(title: "Codex")
-    let geminiHeader = NSMenuItem.sectionHeader(title: "Antigravity")
+    // Each usage heading leads to the agent and account choices. The other
+    // section headings remain native NSMenuItem.sectionHeader items.
+    private static func agentHeading() -> NSMenuItem {
+        let item = NSMenuItem(title: "", action: #selector(openAgents), keyEquivalent: "")
+        item.toolTip = "Choose agents and accounts in Settings"
+        return item
+    }
+    let claudeHeader = AppDelegate.agentHeading()
+    let codexHeader = AppDelegate.agentHeading()
+    let geminiHeader = AppDelegate.agentHeading()
     // One row per Gemini quota WINDOW (a group has up to two), a fixed pool shown or hidden like the
     // session rows (never added or removed while the menu may be open).
     let geminiRows = (0..<6).map { _ in NSMenuItem(title: "", action: nil, keyEquivalent: "") }
@@ -28,7 +30,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // pool PER AGENT like the Gemini rows, placed under that agent's own section. Three
     // each is generous: each is a whole second login.
     struct AccountSlot {
-        let header = NSMenuItem.sectionHeader(title: "")
+        let header = AppDelegate.agentHeading()
         let rows = [NSMenuItem(title: "", action: nil, keyEquivalent: ""), NSMenuItem(title: "", action: nil, keyEquivalent: "")]
         var items: [NSMenuItem] { [header] + rows }
     }
@@ -37,6 +39,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .codex: (0..<MAX_EXTRA_ACCOUNTS).map { _ in AccountSlot() },
     ]
     let usageSep = NSMenuItem.separator()
+    let statusSep = NSMenuItem.separator()
+    let chooseAgents = NSMenuItem(title: "Choose Agents and Accounts…", action: #selector(openAgents), keyEquivalent: "")
+    @objc func openAgents() { showSettings(pane: .agents) }
     let moreSessions = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let voiceHeader = NSMenuItem.sectionHeader(title: "Last dictation")
     let sessionsHeader = NSMenuItem.sectionHeader(title: "Sessions")
@@ -244,7 +249,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Groups, separated: where the host stands / what quota is left / who is
         // waiting on you / the last dictation / what you can do / the app itself.
-        var items: [NSMenuItem] = [statusLine, deviceLine, .separator(),
+        var items: [NSMenuItem] = [statusLine, deviceLine, statusSep,
                                    claudeHeader, q5, q7]
         items += accountPools[.claude]!.flatMap(\.items)
         items += [codexHeader, cxLine, cx2Line]
@@ -255,7 +260,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    sessionsHeader]
         items += sessionRows
         items += [moreSessions, voiceSep, voiceHeader, voiceHeard, voiceReplyItem,
-                  .separator(), startStop, pairItem, settingsWindowItem,
+                  .separator(), chooseAgents, startStop, pairItem, settingsWindowItem,
                   .separator()]
         // Released app only: Sparkle's item sits with Quit, where Mac apps put it.
         if isBundled { items.append(updateItem) }
@@ -292,16 +297,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// One agent's other accounts into its fixed pool: a header naming the account, then
     /// a row per window (two at most; a Codex plan may have one). Unused slots hide.
     func fillAccountSlots(_ slots: [AccountSlot], _ accounts: [UsageAccount], title: String,
-                          ageNote: (Bool, Int?) -> String) {
+                          summary: inout UsageSummary, ageNote: (Bool, Int?) -> String) {
         for (i, slot) in slots.enumerated() {
             guard i < accounts.count else { slot.items.forEach { $0.isHidden = true }; continue }
             let a = accounts[i]
             let stale = (a.ageSec ?? 0) > QUOTA_STALE_SEC
-            slot.header.attributedTitle = menuHeader("\(title) \u{00B7} \(a.label)", note: ageNote(stale, a.ageSec))
+            slot.header.attributedTitle = usageHeading("\(title) \u{00B7} \(a.label)", note: ageNote(stale, a.ageSec))
             slot.header.isHidden = false
             let wins = Array(a.windows.prefix(slot.rows.count))
             for (j, item) in slot.rows.enumerated() {
                 guard j < wins.count else { item.isHidden = true; continue }
+                summary.include("\(title) · \(a.label) · \(windowName(wins[j].min))",
+                                pct: wins[j].pct, reset: wins[j].reset, age: a.ageSec)
                 let (t, tip) = quotaRow(wins[j].min, wins[j].pct, wins[j].reset, stale: stale)
                 item.attributedTitle = t
                 item.toolTip = (a.agent == "claude"
@@ -354,17 +361,48 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             applyBar(s, button: button)
             // The arrows are the one thing in the bar that needs a word, and this
             // is the only surface that can give them one.
-            button.toolTip = barTooltip(s).isEmpty ? nil : barTooltip(s)
+            let tip = barTooltip(s)
+            button.toolTip = tip.isEmpty ? nil : tip
         }
+        // AppKit asks for the dropdown on open. No need to build attributed
+        // rows or format dates on every activation while nobody can see it.
+        lastMenuStatus = (s, live.running)
+        if dryRun || menuOpen { renderMenu(s, running: live.running) }
+        // The EDGE into asking, not the state - and stepped on every refresh even
+        // when silent, so switching a sound on does not then announce a backlog
+        // the watcher never saw. dryRun covers --menu-dump: a diagnostic must
+        // not make a noise.
+        let asking = Set(s.sessions.filter { $0.status == "asking" }.map { $0.id })
+        if askWatcher.step(asking) > 0 && !s.usageOnly && !dryRun { playAskSound() }
+        // The Settings window reads the same snapshot while visible.
+        if let w = settingsWindow, w.window.isVisible { w.model.pull(live, bar: statusItem?.button) }
+
+        if dryRun { return }
+        // AFTER the dryRun guard, deliberately: --menu-dump and --menu-preview
+        // build the real menu and refresh it, and a diagnostic that pops a modal
+        // dialog on someone's desktop is the same class of problem as one that
+        // makes a noise.
+        pairTick(live)
+        watchdog(live)
+    }
+
+    private var lastMenuStatus: (HostStatus, Bool)?
+    private var menuOpen = false
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if let (s, running) = lastMenuStatus { renderMenu(s, running: running) }
+    }
+
+    func renderMenu(_ s: HostStatus, running: Bool) {
         // ---- the connection: what, and how ----
         let device = s.device ?? s.selected
+        let summary = renderQuotas(s)
         if let a = hostAction {
             statusLine.attributedTitle = menuTitle([("\u{25CC}  ", F_BODY, .secondaryLabelColor),
                                                     (a.kind.progressTitle, F_BOLD, .labelColor)])
             deviceLine.attributedTitle = menuTitle([("      " + a.kind.progressDetail, F_SMALL, .secondaryLabelColor)])
         } else if let n = currentHostActionNote, n.failed {
             statusLine.attributedTitle = menuTitle([("\u{26A0}  ", F_BODY, .systemOrange),
-                                                    (live.running ? "Deckhand is running" : "Deckhand is stopped", F_BOLD, .labelColor)])
+                                                    (running ? "Deckhand is running" : "Deckhand is stopped", F_BOLD, .labelColor)])
             deviceLine.attributedTitle = menuTitle([("      " + n.text, F_SMALL, .systemOrange)])
         } else if s.catchingUp {
             statusLine.attributedTitle = menuTitle([("\u{25CC}  ", F_BODY, .secondaryLabelColor),
@@ -374,19 +412,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if !s.running {
             statusLine.attributedTitle = menuTitle([("\u{25E6}  ", F_BODY, .secondaryLabelColor),
                                                     ("Deckhand is stopped", F_BOLD, .labelColor)])
-            deviceLine.attributedTitle = menuTitle([("      " + (s.softwareOnly ? "Sessions and usage are not being updated."
+            deviceLine.attributedTitle = menuTitle([("      " + (s.usageOnly ? "Start Deckhand to update usage." : s.softwareOnly ? "Sessions and usage are not being updated."
                                                                            : "The display is not being updated."),
                                                      F_SMALL, .secondaryLabelColor)])
+        } else if s.modePending {
+            statusLine.attributedTitle = menuTitle([("Mode change pending", F_BOLD, .labelColor)])
+            deviceLine.attributedTitle = menuTitle([("Restart Deckhand to apply \(s.mode.rawValue).", F_SMALL, .secondaryLabelColor)])
+        } else if s.usageOnly {
+            (statusLine.attributedTitle, deviceLine.attributedTitle) = summary.headline(hasTick: s.hasTick)
         } else if s.softwareOnly {
-            // SOFTWARE ONLY (DisplayMode): no display is expected, so there is nothing
-            // to wait for - the line says what IS happening instead. A host still in
-            // the other mode (the file changed, the restart has not landed) says so.
             statusLine.attributedTitle = menuTitle([("\u{25CF}  ", F_BODY, .controlAccentColor),
                                                     ("Deckhand is running", F_BOLD, .labelColor)])
-            deviceLine.attributedTitle = menuTitle([("      " + (s.hostSoftwareOnly == false
-                                                                ? "Software only once Deckhand restarts."
-                                                                : "Software only: sessions and usage, no display."),
-                                                     F_SMALL, .secondaryLabelColor)])
+            deviceLine.attributedTitle = menuTitle([("      Updating usage and sessions.", F_SMALL, .secondaryLabelColor)])
         } else if s.deviceConnected {
             statusLine.attributedTitle = menuTitle([("\u{25CF}  ", F_BODY, .controlAccentColor),
                                                     ("Syncing with \(device ?? "your display")", F_BOLD, .labelColor)])
@@ -414,12 +451,37 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                      F_SMALL, .secondaryLabelColor)])
         }
 
+        chooseAgents.isHidden = !s.usageOnly || summary.hasReading
+        statusSep.isHidden = s.usageOnly && !summary.hasReading
+        usageSep.isHidden = s.usageOnly || !summary.hasReading
+        if s.usageOnly {
+            for item in sessionRows + [sessionsHeader, moreSessions, voiceSep, voiceHeader, voiceHeard, voiceReplyItem] {
+                item.isHidden = true
+            }
+        } else {
+            renderActivity(s)
+        }
+        rebuildPairRow(s)
+        startStop.title = hostAction?.kind.progressTitle ?? (running ? "Stop Deckhand" : "Start Deckhand")
+        startStop.isEnabled = hostAction == nil
+        // Naming the supervisor matters: with launchd in charge, a stop is permanent
+        // until Start, whereas unsupervised the app's own watchdog may bring it back.
+        startStop.toolTip = hostSupervisionText()
+    }
+
+    private func renderQuotas(_ s: HostStatus) -> UsageSummary {
         // ---- usage: a section per service, one line per window ----
         let cStale = (s.quotaAgeSec ?? 0) > QUOTA_STALE_SEC
         let xStale = (s.cxAgeSec ?? 0) > QUOTA_STALE_SEC
         // A header says when its readings are OLD, once for the section, instead of
         // "· stale 35m" on every row under it.
-        let ageNote = { (stale: Bool, age: Int?) in stale ? "updated \(humanMinutes((age ?? 0) / 60)) ago" : "" }
+        var summary = UsageSummary()
+        let ageNote = { (stale: Bool, age: Int?) -> String in
+            guard stale || s.usageOnly else { return "" }
+            guard let age, age >= 0 else { return "Update time unknown" }
+            if stale { return "Stale · \(humanMinutes(age / 60)) old" }
+            return age < 60 ? "Updated just now" : "Updated \(humanMinutes(age / 60)) ago"
+        }
         // "Usage in the menu" (Settings > Agents). An agent switched OFF entirely has
         // no readings to show - the host stops publishing them - so it needs no test here.
         let claudeOn = AgentSwitch.claude.inMenu && (s.pct5h != nil || s.pct7d != nil)
@@ -431,24 +493,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let extrasIn = { (a: AgentSwitch) in
             Array(s.accounts.filter { $0.agent == a.rawValue && $0.shown(.menu) }.prefix(MAX_EXTRA_ACCOUNTS)) }
         let claudeExtras = extrasIn(.claude), codexExtras = extrasIn(.codex)
-        claudeHeader.attributedTitle = menuHeader(claudeExtras.isEmpty ? "Claude" : "Claude \u{00B7} default",
-                                                  note: ageNote(cStale, s.quotaAgeSec))
-        codexHeader.attributedTitle = menuHeader(codexExtras.isEmpty ? "Codex" : "Codex \u{00B7} signed in",
-                                                 note: ageNote(xStale, s.cxAgeSec))
+        let claudeName = claudeExtras.isEmpty ? "Claude" : "Claude · default"
+        let codexName = codexExtras.isEmpty ? "Codex" : "Codex · signed in"
+        claudeHeader.attributedTitle = usageHeading(claudeName, note: ageNote(cStale, s.quotaAgeSec))
+        codexHeader.attributedTitle = usageHeading(codexName, note: ageNote(xStale, s.cxAgeSec))
         for (item, win, pct, reset, stale, shown) in [
             (q5, WINDOW_5H_MIN, s.pct5h, s.reset5h, cStale, claudeOn),
             (q7, WINDOW_7D_MIN, s.pct7d, s.reset7d, cStale, claudeOn),
-            (cxLine, s.cxWinMin ?? WINDOW_5H_MIN, s.cxPct, s.cxReset, xStale, codexOn),
-            (cx2Line, s.cx2WinMin ?? WINDOW_7D_MIN, s.cx2Pct, s.cx2Reset, xStale, codexOn && s.cx2Pct != nil),
-        ] as [(NSMenuItem, Int, Int?, Int?, Bool, Bool)] {
+            (cxLine, s.cxWinMin, s.cxPct, s.cxReset, xStale, codexOn),
+            (cx2Line, s.cx2WinMin, s.cx2Pct, s.cx2Reset, xStale, codexOn && s.cx2Pct != nil),
+        ] as [(NSMenuItem, Int?, Int?, Int?, Bool, Bool)] {
             // A window with no reading keeps its row (a dash) while the service has
             // another reading - the menu's version of the bar's dash.
             item.isHidden = !shown
-            if shown { (item.attributedTitle, item.toolTip) = quotaRow(win, pct, reset, stale: stale) }
+            if shown {
+                let claude = item === q5 || item === q7
+                let service = claude ? claudeName : codexName
+                summary.include("\(service) · \(windowName(win))", pct: pct, reset: reset, age: claude ? s.quotaAgeSec : s.cxAgeSec)
+                (item.attributedTitle, item.toolTip) = quotaRow(win, pct, reset, stale: stale)
+            }
         }
         claudeHeader.isHidden = !claudeOn
-        fillAccountSlots(accountPools[.claude]!, claudeExtras, title: "Claude", ageNote: ageNote)
-        fillAccountSlots(accountPools[.codex]!, codexExtras, title: "Codex", ageNote: ageNote)
+        fillAccountSlots(accountPools[.claude]!, claudeExtras, title: "Claude", summary: &summary, ageNote: ageNote)
+        fillAccountSlots(accountPools[.codex]!, codexExtras, title: "Codex", summary: &summary, ageNote: ageNote)
         codexHeader.isHidden = !codexOn
         // Gemini: its own models always, the other vendors' models the app offers
         // only once they have been used - five rows of 0% would be noise.
@@ -477,23 +544,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 gRows.append((short.map { "\($0) \(w)" }, g.name, b))
             }
         }
-        geminiHeader.attributedTitle = menuHeader("Antigravity", note: ageNote(gStale, s.gmAgeSec))
+        geminiHeader.attributedTitle = usageHeading("Antigravity", note: ageNote(gStale, s.gmAgeSec))
         geminiHeader.isHidden = gRows.isEmpty
         for (i, item) in geminiRows.enumerated() {
             guard i < gRows.count else { item.isHidden = true; continue }
             let r = gRows[i]
             let win = geminiWindowMinutes(r.b.window)
-            let title = quotaRow(win, r.b.pct, r.b.reset, stale: gStale, name: r.label).0
+            summary.include("Antigravity · \(r.label ?? windowName(win))", pct: r.b.pct, reset: r.b.reset, age: s.gmAgeSec)
+            let (title, tip) = quotaRow(win, r.b.pct, r.b.reset, stale: gStale, name: r.label, fullName: windowName(win))
             // The tooltip names the GROUP and the WINDOW ("Gemini 4 Argon, weekly"),
             // never the row's short label.
-            let tip = quotaRow(win, r.b.pct, r.b.reset, stale: gStale).1
             let sentence = "\(r.group), " + tip.prefix(1).lowercased() + tip.dropFirst() + "\nRead from Antigravity: the app while it runs, otherwise the agy CLI."
             item.attributedTitle = title
             item.toolTip = sentence
             item.isHidden = false
         }
-        usageSep.isHidden = !(claudeOn || codexOn || !gRows.isEmpty || !claudeExtras.isEmpty || !codexExtras.isEmpty)
+        return summary
+    }
 
+    private func renderActivity(_ s: HostStatus) {
         // ---- sessions ----
         // The header COUNTS by state, so "is anyone waiting on me" is answered
         // before reading a single row.
@@ -545,30 +614,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             voiceReplyItem.isHidden = true
             voiceSep.isHidden = true
         }
-        rebuildPairRow(s)
-        startStop.title = hostAction?.kind.progressTitle ?? (live.running ? "Stop Deckhand" : "Start Deckhand")
-        startStop.isEnabled = hostAction == nil
-        // Naming the supervisor matters: with launchd in charge, a stop is permanent
-        // until Start, whereas unsupervised the app's own watchdog may bring it back.
-        startStop.toolTip = hostSupervisionText()
-        // The EDGE into asking, not the state - and stepped on every refresh even
-        // when silent, so switching a sound on does not then announce a backlog
-        // the watcher never saw. dryRun covers --menu-dump: a diagnostic must
-        // not make a noise.
-        let asking = Set(s.sessions.filter { $0.status == "asking" }.map { $0.id })
-        if askWatcher.step(asking) > 0 && !dryRun { playAskSound() }
-        // The window reads the same snapshot, and only while it is ON SCREEN: the
-        // controller is kept after a close (so it reopens where it was), and a
-        // hidden SwiftUI tree re-rendered every 3s is work nobody sees.
-        if let w = settingsWindow, w.window.isVisible { w.model.pull(live, bar: statusItem?.button) }
-
-        if dryRun { return }
-        // AFTER the dryRun guard, deliberately: --menu-dump and --menu-preview
-        // build the real menu and refresh it, and a diagnostic that pops a modal
-        // dialog on someone's desktop is the same class of problem as one that
-        // makes a noise.
-        pairTick(live)
-        watchdog(live)
     }
 
     /// Who keeps the host alive, in one sentence - the Start/Stop tooltip and the
@@ -882,13 +927,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // needed in either direction; off simply makes the device read-only.
     func setRemoteAnswer(_ on: Bool) { sendCommand("REMOTE \(on ? "on" : "off")") }
 
-    /// Software only (DisplayMode). The host reads the file at startup, so a running
+    /// The host reads the mode at startup, so a running
     /// host is restarted to apply it; a stopped one picks it up when it next starts.
     /// Returns an error to show, or nil.
     @discardableResult
-    func setSoftwareOnly(_ on: Bool) -> String? {
-        guard on != DisplayMode.softwareOnly else { return nil }
-        if let err = DisplayMode.write(softwareOnly: on) { refresh(); return err }
+    func setMode(_ mode: DisplayMode) -> String? {
+        guard mode != DisplayMode.current else { return nil }
+        if let err = mode.write() { refresh(); return err }
         if readStatus().running { restartHost() } else { refresh() }
         return nil
     }
@@ -956,10 +1001,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // window still ends up on top.
     private static var settingsFrontAtMenuOpen = false
     func menuWillOpen(_ menu: NSMenu) {
+        menuOpen = true
         guard let w = settingsWindow, w.window.isVisible else { AppDelegate.settingsFrontAtMenuOpen = false; return }
         AppDelegate.settingsFrontAtMenuOpen = w.window.isKeyWindow || Date().timeIntervalSince(w.resignedKeyAt) < 1.0
     }
     func menuDidClose(_ menu: NSMenu) {
+        menuOpen = false
         guard AppDelegate.settingsFrontAtMenuOpen, let w = settingsWindow, w.window.isVisible else { return }
         AppDelegate.settingsFrontAtMenuOpen = false
         NSApp.activate(ignoringOtherApps: true)

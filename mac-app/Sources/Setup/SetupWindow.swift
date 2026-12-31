@@ -12,6 +12,7 @@ struct SetupModel {
     var primary = ""                  // "" hides the button
     var secondary = ""
     var busy = false
+    var mode: DisplayMode?
 }
 
 final class SetupWindow: NSObject, NSWindowDelegate {
@@ -20,11 +21,15 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     let stepsField = NSTextField(labelWithString: "")
     let detailField = NSTextField(wrappingLabelWithString: "")
     let spinner = NSProgressIndicator()
+    let modePicker: NSSegmentedControl
     let primaryButton: NSButton
     let secondaryButton: NSButton
     var onClose: (() -> Void)?
 
-    init(target: AnyObject, primary: Selector, secondary: Selector) {
+    init(target: AnyObject, primary: Selector, secondary: Selector, changeMode: Selector) {
+        modePicker = NSSegmentedControl(labels: DisplayMode.allCases.map(\.rawValue), trackingMode: .selectOne,
+                                        target: target, action: changeMode)
+        modePicker.setAccessibilityLabel("Deckhand mode")
         primaryButton = NSButton(title: "", target: target, action: primary)
         secondaryButton = NSButton(title: "", target: target, action: secondary)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: SETUP_W, height: 300),
@@ -51,7 +56,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         let buttons = NSStackView(views: [spinner, NSView(), secondaryButton, primaryButton])
         buttons.orientation = .horizontal
         buttons.spacing = 10
-        let stack = NSStackView(views: [titleField, stepsField, detailField, buttons])
+        let stack = NSStackView(views: [titleField, stepsField, modePicker, detailField, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
@@ -68,6 +73,8 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         titleField.stringValue = m.title
         let marks = ["\u{25CB}", "\u{25B8}", "\u{2713}", "\u{2013}"]
         stepsField.stringValue = m.steps.map { "\(marks[$0.1]) \($0.0)" }.joined(separator: "     ")
+        modePicker.isHidden = m.mode == nil
+        if let mode = m.mode { modePicker.selectedSegment = DisplayMode.allCases.firstIndex(of: mode)! }
         detailField.stringValue = m.detail
         primaryButton.title = m.primary
         primaryButton.isHidden = m.primary.isEmpty

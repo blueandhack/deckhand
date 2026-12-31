@@ -129,7 +129,7 @@ async function runChecks(src, { quiet = false } = {}) {
   check("Antigravity OFF: its index is not queried", /if \(agents\.antigravity\) \{[^}]*readGeminiSessions\(\)/.test(rs));
   check("Antigravity OFF: its quota (app server, agy CLI) is not asked", /if \(agents\.antigravity\) kickGeminiQuota\(\)/.test(ru) &&
     (ru.match(/kickGeminiQuota\(\)/g) || []).length === 1);
-  check("Claude OFF: no token read, no rate-limit read", /if \(agents\.claude\) \{\s*const tokensRun = kickTokens\(\)/.test(ru) &&
+  check("Claude OFF: no token read, no rate-limit read", /const countTokens = agents\.claude && !USAGE_ONLY;\s*if \(countTokens\) \{\s*const tokensRun = kickTokens\(\)/.test(ru) &&
     /track\("readRateLimits", agents\.claude \? readRateLimits\(\) : Promise\.resolve\(\{\}\)\)/.test(ru));
   check("Claude OFF: the OAuth figure is not published", /const useOauth = agents\.claude &&/.test(ru));
   check("Codex / Antigravity OFF: their usage is not published",
@@ -180,7 +180,7 @@ if (process.argv.includes("--selftest")) {
     ["host: agy asked while off",
       swap("host", "if (agents.antigravity) kickGeminiQuota();", "kickGeminiQuota();"), "Antigravity OFF: its quota"],
     ["host: tokens read while off",
-      swap("host", "if (agents.claude) {\n    const tokensRun = kickTokens();", "{\n    const tokensRun = kickTokens();"), "Claude OFF: no token read"],
+      swap("host", "const countTokens = agents.claude && !USAGE_ONLY;", "const countTokens = !USAGE_ONLY;"), "Claude OFF: no token read"],
     ["host: OAuth polled while off",
       swap("host", "if (!agentSwitches().claude) {\n    setTimeout(pollOauthUsage", "if (false) {\n    setTimeout(pollOauthUsage"), "OAuth poll returns"],
     ["host: Codex refresh turn while off",

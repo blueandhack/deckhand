@@ -788,7 +788,9 @@ creator id, equal to auth.json's (compared as sha256 prefixes, `6a466b84`).
 - **Signed in, but no reading of its own yet:** main is EMPTY. It is not another account's.
 - **Every other account** with a window that has not reset becomes an `accts=` entry. Those are
   menu-bar app only, never the device.
-- **auth.json unreadable:** the old newest-wins rule.
+- **auth.json unreadable:** the old newest-wins rule. **Updated 2026-12-31** — this
+  fallback now considers only the main home's readings. An interrupted JSON write retries
+  on the next tick and keeps the previously parsed identity in the meantime.
 - **Other homes:** `~/.codex-*` dirs with an auth.json, or `DECKHAND_CODEX_HOMES`. Their rollouts from
   the last 8 days are read for usage only, never as session rows, and the account signed in there is
   labelled by the dir's name.
@@ -803,3 +805,9 @@ as "main = the one account, no extras".
 The `accts=` field changed shape for this: `docs/reference/menu-bar.md`, "Choosing which accounts
 show".
 
+
+
+**Updated 2026-12-31** — Settings › Agents can also link explicit Claude and Codex
+folders. The free Codex read now runs for linked homes, including when they have no recent
+rollouts. See [host runtime](host-runtime.md#usage-only-and-linked-accounts-2026-12-31) for
+scope and verification.

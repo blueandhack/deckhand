@@ -5,7 +5,7 @@ import ServiceManagement
 /// derived from the machine every second rather than remembered, so a window left
 /// open while the user drags the app, or runs install.sh in a terminal, follows.
 final class SetupFlow: NSObject {
-    enum Step { case location, conflict, hooks, start, done }
+    enum Step { case location, conflict, mode, hooks, start, done }
     enum Phase: Equatable {
         case idle
         case working                    // a background job (hooks, stopping the old host)
@@ -29,11 +29,20 @@ final class SetupFlow: NSObject {
     var timer: Timer?
     /// --setup-preview only: render a step the machine is not in.
     var forcedStep: Step?
+    var chosenMode = DisplayMode.current
+    var choosingMode = !SetupFlow.hooksDecided
+    var explicitlyRequestedHooks = false
+
+    @objc func changeMode(_ sender: NSSegmentedControl) {
+        guard DisplayMode.allCases.indices.contains(sender.selectedSegment) else { return }
+        chosenMode = DisplayMode.allCases[sender.selectedSegment]
+        render()
+    }
 
     init(app: AppDelegate) {
         self.app = app
         super.init()
-        win = SetupWindow(target: self, primary: #selector(primary), secondary: #selector(secondary))
+        win = SetupWindow(target: self, primary: #selector(primary), secondary: #selector(secondary), changeMode: #selector(changeMode(_:)))
         win.onClose = { [weak self] in
             guard let self = self else { return }
             self.timer?.invalidate(); self.timer = nil
@@ -81,7 +90,9 @@ final class SetupFlow: NSObject {
         if let f = forcedStep { return f }
         if runningFromTemporaryLocation() { return .location }
         if factLegacy { return .conflict }
-        if !SetupFlow.hooksDecided { return .hooks }
+        if explicitlyRequestedHooks && !SetupFlow.hooksDecided { return .hooks }
+        if choosingMode && !factAgentEnabled { return .mode }
+        if !SetupFlow.hooksDecided && DisplayMode.current != .usage { return .hooks }
         if !factAgentEnabled { return .start }
         return .done
     }
@@ -117,15 +128,13 @@ final class SetupFlow: NSObject {
     func model() -> SetupModel {
         var m = SetupModel()
         let st = step()
-        let order: [Step] = [.location, .hooks, .start]
-        let names = ["In Applications", "Claude Code hooks", "Background host"]
-        let rank: (Step) -> Int = { [.location: 0, .conflict: 1, .hooks: 1, .start: 2, .done: 3][$0]! }
-        m.steps = order.enumerated().map { i, sname in
+        let names = ["Applications", "Mode", "Hooks", "Background host"]
+        let rank: (Step) -> Int = { [.location: 0, .conflict: 1, .mode: 1, .hooks: 2, .start: 3, .done: 4][$0]! }
+        m.steps = names.indices.map { i in
             let r = rank(st)
-            if i == 1 && r > 1 && !Hooks.consented { return (names[i], 3) }
+            if i == 2 && r > 2 && !Hooks.consented { return (names[i], 3) }
             return (names[i], i < r ? 2 : (i == r ? 1 : 0))
         }
-        _ = order
 
         if case .failed(let why) = phase {
             m.title = "Something went wrong"
@@ -148,6 +157,11 @@ final class SetupFlow: NSObject {
             m.detail = "A host started from the repo (install.sh, or the menu app built by mac-app/build.sh) is running or set to start at login. Two hosts would fight over the USB port and Bluetooth.\n\nStop it will unload com.deckhand.host, move its plist into ~/Deckhand-backups so it does not come back at login, and quit the old menu app. If that app opens at login, Login Items opens next so you can remove it there. The checkout itself is not touched, and deckhand-service.sh install puts it back."
             m.primary = "Stop It"
             m.secondary = "Quit"
+        case .mode:
+            m.title = "How will you use Deckhand?"
+            m.mode = chosenMode
+            m.detail = chosenMode.detail + "\n\nYou can change this later in Settings › General."
+            m.primary = "Continue"
         case .hooks:
             let st = Hooks.state()
             m.title = st == .fromSource ? "Switch the hooks to Deckhand's own Node" : "Connect Claude Code"
@@ -167,6 +181,10 @@ final class SetupFlow: NSObject {
             m.secondary = "Not Now"
         case .start:
             switch phase {
+            case .handingOver:
+                m.title = "Starting Deckhand…"
+                m.detail = "Waiting for the background host."
+                m.busy = true
             case .prompting:
                 m.title = "Allow Bluetooth"
                 m.detail = "macOS is asking whether \u{201C}Deckhand Host\u{201D} may use Bluetooth. Allow it so the display can connect without a cable.\n\nIf no question appeared, Bluetooth was already decided; this continues on its own."
@@ -178,16 +196,11 @@ final class SetupFlow: NSObject {
                 m.secondary = "Open Bluetooth Settings"
             default:
                 m.title = "Start Deckhand"
-                // SOFTWARE ONLY (DisplayMode) is offered HERE, before the Bluetooth
-                // question, because it is the one step that would ask someone with no
-                // board for a permission they have no use for.
-                if DisplayMode.softwareOnly {
-                    m.detail = "Deckhand's host runs in the background, so your sessions and usage stay current with this menu closed. It starts at login and restarts if it stops; the menu's Stop Deckhand turns it off until you start it again.\n\nSoftware only: no display, so Deckhand will not use Bluetooth or open a USB port. Settings \u{203A} General can turn a display on later."
-                    m.secondary = "I Have a Display"
-                } else {
-                    m.detail = "Deckhand's host runs in the background, so the display keeps updating with this menu closed. It starts at login and restarts if it stops; the menu's Stop Deckhand turns it off until you start it again.\n\nmacOS will ask once whether it may use Bluetooth.\n\nNo Deckhand display? Use Without a Display skips Bluetooth and shows your sessions and usage in the menu bar."
-                    m.secondary = "Use Without a Display"
-                }
+                let mode = DisplayMode.current
+                let next = mode == .display ? "macOS will ask for Bluetooth access." :
+                    "Choose which agents to track in Settings › Agents."
+                m.detail = mode.detail + "\n\nDeckhand updates in the background and starts at login. Stop Deckhand in the menu pauses updates until you start it again.\n\n" + next
+                m.secondary = "Change Mode"
                 m.primary = "Start"
                 m.busy = phase == .working
             }
@@ -199,9 +212,15 @@ final class SetupFlow: NSObject {
                 return m
             }
             m.title = "Deckhand is running"
-            let soft = DisplayMode.softwareOnly
+            let mode = DisplayMode.current
+            if mode == .usage {
+                m.detail = "Click the boat in the menu bar to check usage and reset times. Choose accounts and agents in Settings › Agents."
+                m.primary = "Done"
+                return m
+            }
+            let soft = mode != .display
             var d = soft
-                ? "Your sessions and usage are in the menu bar. No display is needed; if you get one, turn on \u{201C}I have a Deckhand display\u{201D} in Settings \u{203A} General.\n\nDeckhand lives in the menu bar; there is no window to come back to."
+                ? "Your sessions and usage are in the menu bar. No display is needed; if you get one, choose Deckhand Display in Settings \u{203A} General.\n\nDeckhand lives in the menu bar; there is no window to come back to."
                 : "Plug your Deckhand display in over USB and it connects on its own. For Bluetooth, choose Pair New Device\u{2026} in the menu.\n\nDeckhand lives in the menu bar; there is no window to come back to."
             if !soft && readStatus().ble == "unauthorized" { d += "\n\nBluetooth is not allowed, so only USB will connect." }
             if !Hooks.consented {
@@ -221,6 +240,14 @@ final class SetupFlow: NSObject {
         case .location: NSApp.terminate(nil)
         case .conflict:
             background { stopLegacyHost() }
+        case .mode:
+            if chosenMode != DisplayMode.current, let err = chosenMode.write() {
+                phase = .failed("Could not save the mode. \(err)")
+            } else {
+                choosingMode = false
+                app?.refresh()
+            }
+            render()
         case .hooks:
             background {
                 if let err = Hooks.install() { return err }
@@ -230,7 +257,7 @@ final class SetupFlow: NSObject {
         case .start:
             // Software only never opens the helper: the helper is opened ONLY to raise
             // the Bluetooth question, and this mode never uses Bluetooth.
-            if phase == .bleRefused || DisplayMode.softwareOnly { handOver() } else { beginStart() }
+            if phase == .bleRefused { handOver() } else { beginStart() }
         case .done:
             // handOver() is the only other place the menu becomes a login item, and
             // step() skips it when the host agent is ALREADY enabled (a reinstall
@@ -256,9 +283,8 @@ final class SetupFlow: NSObject {
         case .start where phase == .bleRefused:
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")!)
         case .start where phase == .idle:
-            // The switch between "with a display" and "software only" - it only
-            // rewrites the step; Start is still the button that starts anything.
-            if let err = DisplayMode.write(softwareOnly: !DisplayMode.softwareOnly) { phase = .failed("Could not save the choice: \(err)") }
+            chosenMode = DisplayMode.current
+            choosingMode = true
             render()
         default: break
         }
@@ -289,6 +315,7 @@ final class SetupFlow: NSObject {
     /// very same signed binary - inherits it. Whether a launchd-started process
     /// could raise the prompt by itself is not verified, so it is not relied on.
     func beginStart() {
+        if DisplayMode.current != .display { handOver(); return }
         _ = runCapture("/usr/bin/pkill", ["-f", bundledHostScript])
         let since = Date()
         phase = .prompting(since)

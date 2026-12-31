@@ -19,7 +19,7 @@ import Cocoa
 /// The right-hand column's position. One value for every row so the columns line
 /// up across sections; wide enough that the widest left side (a 22-character
 /// project name and its agent tag) never reaches it.
-let MENU_RIGHT_TAB: CGFloat = 330
+let MENU_RIGHT_TAB: CGFloat = 350
 let F_HEADER = NSFont.systemFont(ofSize: 11, weight: .semibold)
 
 /// A row with an answer on the left and a right-aligned note, by a real tab stop -
@@ -41,6 +41,13 @@ func menuHeader(_ title: String, note: String = "") -> NSAttributedString {
     menuColumns([(title, F_HEADER, .secondaryLabelColor)], [(note, F_SMALL, .secondaryLabelColor)])
 }
 
+/// The agent headings are shortcuts to the visibility settings. A native
+/// disabled section header would also dim the reading's age.
+func usageHeading(_ title: String, note: String) -> NSAttributedString {
+    menuColumns([(title, F_BOLD, .labelColor), ("  ›", F_BODY, .secondaryLabelColor)],
+                [(note, F_SMALL, .secondaryLabelColor)])
+}
+
 /// A window by its LENGTH, in words: "5-hour", "Weekly", else "3-day" / "8-hour".
 /// Claude's are fixed by the plan; Codex's come off the tick line.
 func windowName(_ minutes: Int?) -> String {
@@ -49,15 +56,60 @@ func windowName(_ minutes: Int?) -> String {
     return m >= 1440 ? "\(m / 1440)-day" : "\(m / 60)-hour"
 }
 
+/// A reset may be tomorrow even if it's only a few minutes away.
+func resetClock(_ minutes: Int, now: Date = Date()) -> String {
+    let at = now.addingTimeInterval(TimeInterval(minutes) * 60)
+    let time = at.formatted(date: .omitted, time: .shortened)
+    if Calendar.current.isDate(now, inSameDayAs: at) { return time }
+    return at.formatted(.dateTime.weekday(.abbreviated)) + " " + time
+}
+
+/// Collect only the windows actually rendered, including the account and model
+/// filters and the limits on the number of menu rows. Never average quotas.
+struct UsageSummary {
+    struct Limit {
+        let name: String
+        let used: Int
+        let reset: Int?
+    }
+    private(set) var tightest: Limit?
+    private(set) var hasReading = false
+
+    mutating func include(_ name: String, pct: Int?, reset: Int?, age: Int?) {
+        guard let pct else { return }
+        hasReading = true
+        guard let age, (0...QUOTA_STALE_SEC).contains(age), (0...100).contains(pct),
+              pct > (tightest?.used ?? -1) else { return }
+        tightest = Limit(name: name, used: pct, reset: reset)
+    }
+
+    func headline(hasTick: Bool) -> (NSAttributedString, NSAttributedString) {
+        guard let limit = tightest else {
+            let title = !hasTick ? "Checking usage…" : hasReading ? "Last known usage" : "No usage to show"
+            let detail = !hasTick ? "Waiting for the first update." : hasReading
+                ? "No recent readings. Check the update times below."
+                : "Check your sign-in and choose which agents to show."
+            return (menuTitle([(title, F_BOLD, .labelColor)]), menuTitle([(detail, F_SMALL, .secondaryLabelColor)]))
+        }
+        let left = limit.used == 100 ? "Limit reached" : "\(100 - limit.used)% left"
+        let detail = limit.reset.map { r in
+            r <= 0 ? "Reset due now" : "Resets in \(humanMinutes(r))  ·  \(resetClock(r))"
+        } ?? "Reset time unavailable"
+        return (menuColumns([(clip(limit.name, 33), F_BOLD, .labelColor)],
+                            [(left, F_BOLD, quotaColour(pct: limit.used, stale: false))]),
+                menuColumns([(detail, F_SMALL, .secondaryLabelColor)], [("Closest to limit", F_SMALL, .secondaryLabelColor)]))
+    }
+}
+
 /// One usage window on ONE line: name, bar (with its pace tick), percentage and
 /// pace glyph on the left; when it resets on the right. `pct` nil is a window with
 /// no current reading (it reset since the service last reported one). Returns the
 /// row and its tooltip, which carries the sentence the old second line did.
-func quotaRow(_ windowMin: Int?, _ pct: Int?, _ reset: Int?, stale: Bool, name named: String? = nil) -> (NSAttributedString, String) {
+func quotaRow(_ windowMin: Int?, _ pct: Int?, _ reset: Int?, stale: Bool, name named: String? = nil, fullName: String? = nil) -> (NSAttributedString, String) {
     // `named`: a row labelled by its GROUP and window ("Argon 7d", "C/GPT 5h") rather
     // than by the window alone. Ten columns, so every section's bars still line up.
     let name = named ?? windowName(windowMin)
-    let label = (name.padding(toLength: 10, withPad: " ", startingAt: 0), F_MONO, NSColor.secondaryLabelColor)
+    let label = (name.padding(toLength: 10, withPad: " ", startingAt: 0), F_MONO, NSColor.labelColor)
     guard let pct else {
         return (menuColumns([label, ("   \u{2013}", F_MONO, .secondaryLabelColor)],
                             [("no reading since it reset", F_SMALL, .secondaryLabelColor)]),
@@ -75,20 +127,18 @@ func quotaRow(_ windowMin: Int?, _ pct: Int?, _ reset: Int?, stale: Bool, name n
     var left: [(String, NSFont, NSColor)] = [
         label,
         (String(format: "%4d%%", pct), F_MONO_BOLD, colour),
-        (" " + (pace == nil ? " " : paceGlyph(pct: pct, pace: pace)) + "  ", F_MONO, .secondaryLabelColor),
+        (" used", F_SMALL, .secondaryLabelColor),
+        ("  " + (pace == nil ? " " : paceGlyph(pct: pct, pace: pace)) + "  ", F_MONO, .secondaryLabelColor),
     ]
     for (text, role) in quotaBarRuns(pct, pace: pace) {
         left.append((text, F_MONO, role == .fill ? colour : role == .track ? trackColour : .secondaryLabelColor))
     }
-    let right = reset.map { "resets in \(humanMinutes($0))" } ?? ""
-    var tip = "\(name): \(pct)% used"
+    let right = reset.map { $0 <= 0 ? "reset due" : "resets in \(humanMinutes($0))" } ?? "reset unknown"
+    var tip = "\(fullName ?? name) · \(pct)% used, \(max(0, 100 - pct))% left"
     if stale { tip += " - this reading is not current, so there is no pace" }
     else if pace != nil { tip += ". " + paceNote(pct: pct, pace: pace).prefix(1).uppercased() + paceNote(pct: pct, pace: pace).dropFirst() }
     if let r = reset {
-        let at = Date().addingTimeInterval(TimeInterval(r * 60))
-        let f = DateFormatter()
-        f.dateFormat = r < 1440 ? "HH:mm" : "EEE HH:mm"
-        tip += ".\nResets in \(humanMinutes(r)), at \(f.string(from: at))."
+        tip += r <= 0 ? ".\nReset due now." : ".\nResets in \(humanMinutes(r)) at \(resetClock(r))."
     }
     if pct >= 95 && !stale { tip += "\nAt or near the limit." }
     return (menuColumns(left, [(right, F_SMALL, .secondaryLabelColor)]), tip)

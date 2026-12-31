@@ -47,6 +47,13 @@ enum BarTier: Int, CaseIterable, Comparable {
         case .icon: return "Icon only"
         }
     }
+    var usageDetail: String {
+        switch self {
+        case .full, .compact: return "Show the selected usage columns."
+        case .minimal: return "Show limits at 80% or higher, or ahead of pace."
+        case .icon: return "Click the boat to see usage."
+        }
+    }
     var detail: String {
         switch self {
         case .full: return "Usage for every service, session counts, and the needs-input badge."
@@ -119,7 +126,7 @@ func barModel(_ s: HostStatus, tier: BarTier, previewing: Bool = false) -> BarMo
     // display plugged in, every preview was the same bare boat.
     let allowed = { (p: BarPref) in previewing ? p.on : barMirrorAllowed(p, s) }
     var m = BarModel()
-    let asking = BarPref.asking.on ? s.asking : 0
+    let asking = !s.usageOnly && BarPref.asking.on ? s.asking : 0
     if tier == .icon { m.dot = asking > 0; return m }
     m.asking = asking
 
@@ -156,6 +163,9 @@ func barModel(_ s: HostStatus, tier: BarTier, previewing: Bool = false) -> BarMo
             m.quotas.append(BarQuota(tag: "AG", top: cell(only), bottom: nil, windows: [geminiWindowMinutes(only.window)]))
         }
     }
+    if allowed(.gemini), s.awaitingGemini, s.gemini.isEmpty {
+        m.quotas.append(BarQuota(tag: "AG"))
+    }
     if tier == .minimal { m.quotas = m.quotas.filter(\.needsAttention) }
     // ROW LABELS, decided once the columns are final. Claude's column always says
     // 5h/7d. Another two-row column BORROWS them - no labels of its own - only when
@@ -175,7 +185,7 @@ func barModel(_ s: HostStatus, tier: BarTier, previewing: Bool = false) -> BarMo
             m.quotas[i].labels = [label(q.windows.first ?? nil, "1"), label(q.windows.count > 1 ? q.windows[1] : nil, "2")]
         }
     }
-    if tier == .full, allowed(.sessions) {
+    if !s.usageOnly, tier == .full, allowed(.sessions) {
         // ○ waits, ● works - with the badge's ■ asks, the three PARTITION the list,
         // so no session is counted twice. Waiting outranks working: it is your move.
         m.waiting = s.sessions.filter { $0.status == "waiting" }.count
@@ -269,11 +279,11 @@ func barImage(_ m: BarModel, boat: BoatStyle, colourful: Bool, height h: CGFloat
     }
 
     for q in m.quotas {
-        x += 7
+        x += 5
         if !q.tag.isEmpty {
             let w = size(q.tag, BAR_TAG_FONT), tag = q.tag
             ops.append((x, { x in draw(tag, BAR_TAG_FONT, .secondaryLabelColor, x: x, baseline: (h - BAR_TAG_FONT.capHeight) / 2) }))
-            x += w + 3
+            x += w + 2
         }
         if let labels = q.labels {
             let w = labels.map { size($0, BAR_LABEL_FONT) }.max() ?? 0
@@ -281,13 +291,16 @@ func barImage(_ m: BarModel, boat: BoatStyle, colourful: Bool, height h: CGFloat
                 draw(labels[0], BAR_LABEL_FONT, .secondaryLabelColor, x: x, baseline: base1)
                 draw(labels[1], BAR_LABEL_FONT, .secondaryLabelColor, x: x, baseline: base0)
             }))
-            x += w + 2.5
+            x += w + 1.5
         }
         // Values right-aligned in their column, so 9% and 41% end at the same place.
         // A one-row column sits in the middle of the bar.
         let rows = q.bottom.map { [(q.top, base1), ($0, base0)] } ?? [(q.top, ((h - cap) / 2).rounded())]
-        let widths = rows.map { size($0.0.text, BAR_VALUE_FONT) + ($0.0.ahead ? size("\u{25B2}", BAR_GLYPH_FONT) + 1 : 0) }
-        let colW = widths.max() ?? 0
+        let widths = rows.map { size($0.0.text, BAR_VALUE_FONT) }
+        // Reserve the widest value so crossing 10%, 100% or the pace
+        // threshold never nudges every other menu item to the left.
+        let valueWidth = size("100%", BAR_VALUE_FONT)
+        let colW = valueWidth + size("\u{25B2}", BAR_GLYPH_FONT) + 1
         ops.append((x, { x in
             for (i, (cell, base)) in rows.enumerated() {
                 // SECONDARY for the dash, not tertiary: on the real dark bar a tertiary
@@ -295,7 +308,7 @@ func barImage(_ m: BarModel, boat: BoatStyle, colourful: Bool, height h: CGFloat
                 // the exact misreading the dash exists to prevent. (Seen in a capture
                 // of the live menu bar, 2026-11-07.)
                 let colour: NSColor = cell.pct == nil ? .secondaryLabelColor : quotaColour(pct: cell.pct!, stale: cell.stale)
-                var cx = x + colW - widths[i]
+                var cx = x + valueWidth - widths[i]
                 draw(cell.text, BAR_VALUE_FONT, colour, x: cx, baseline: base)
                 if cell.ahead {
                     cx += size(cell.text, BAR_VALUE_FONT) + 1
@@ -307,7 +320,7 @@ func barImage(_ m: BarModel, boat: BoatStyle, colourful: Bool, height h: CGFloat
     }
 
     if m.waiting > 0 || m.working > 0 {
-        x += 7
+        x += 5
         let rows = [(m.waiting, "\u{25CB}", base1), (m.working, "\u{25CF}", base0)].filter { $0.0 > 0 }
         // One row alone sits in the middle rather than leaving a hole above or below.
         let placed = rows.count == 1 ? [(rows[0].0, rows[0].1, (h - cap) / 2)] : rows
@@ -319,7 +332,7 @@ func barImage(_ m: BarModel, boat: BoatStyle, colourful: Bool, height h: CGFloat
     }
 
     if m.asking > 0 {
-        x += 7
+        x += 5
         let text = "\(m.asking)"
         let tw = size(text, BAR_BADGE_FONT)
         let pillH: CGFloat = 13, pillW = max(pillH, tw + 8)

@@ -15,12 +15,14 @@ Its setup window then walks through:
 1. **A Deckhand already running from this repo** (`install.sh`'s host, or the menu app built
    by `mac-app/build.sh`) — it offers to stop it, moving its launch agent to
    `~/Deckhand-backups` rather than deleting it, since two hosts fight over the USB port.
-2. **Claude Code hooks, with consent** — it lists every change first, backs up, and runs the
+2. **Mode** — builds with the mode picker offer **Usage Only**, **Usage & Sessions**, and
+   **Deckhand Display**. Usage Only skips hook setup. You can change modes in Settings › General.
+3. **Claude Code hooks, with consent** — it lists every change first, backs up, and runs the
    hooks on its own Node, so nothing depends on a `node` on your PATH. Entries `install.sh`
    wrote are converted in place, never duplicated. Codex hooks can be switched off in
    Settings › Claude Code.
-3. **Start** — macOS asks once whether Deckhand Host may use Bluetooth (refuse it and USB
-   still works), and the host then runs in the background, starting at login.
+4. **Start** — the host runs in the background and starts at login. Only Deckhand Display
+   asks for Bluetooth. USB still works if you decline.
 
 Settings (⌘, from the menu) holds every preference, and **Settings › About › Uninstall**
 removes the app's hooks, its background host and the app itself, keeping your pairing keys

@@ -887,7 +887,11 @@ a board still gets sessions and usage in the menu bar. Before this, the menu's f
 "Waiting for a display / Plug a Deckhand in over USB to pair it." for ever, and the boat was hollow
 for ever, because both meant "no link".
 
-**The switch.** Settings > General > *I have a Deckhand display* (on by default), and the first-run
+**Updated 2026-12-31.** The original switch described below is now a three-way mode
+picker. **Usage & Sessions** preserves the original software-only behaviour. The new
+**Usage Only** mode is described at the end of this page.
+
+**The original switch.** Settings > General > *I have a Deckhand display* (on by default), and the first-run
 window's Start step, which offers *Use Without a Display* before the Bluetooth question - the one
 step that would otherwise ask someone with no board for a permission they have no use for. In
 software-only mode Start registers the host without opening the helper (the helper exists only to
@@ -927,3 +931,53 @@ That half rests on `host/display-mode-check.mjs` (S3, S5, S6: the scan guard sit
 mutation removing those three made exactly those three fail. **Not yet done:** flipping the switch
 in the installed app against the live host - that restarts the person's own host - and a first
 run on a clean Mac.
+
+## Usage Only (2026-12-31)
+
+The setup and General pickers share `DisplayMode`. Only `{"display":false,"usageOnly":true}`
+selects Usage Only. A missing file still selects Deckhand Display. A running host restarts
+through the existing host action, and its heartbeat reports both flags. A mode change
+invalidates the held snapshot. A pending restart, failed action, stop or missing heartbeat
+takes precedence over the usage summary.
+
+The dropdown now formats its rows on demand (`menuNeedsUpdate`). The bar, watchdog, alert
+watcher and visible Settings window still refresh independently. Agent headings open Agents
+and carry update ages at full contrast. The reset column ends at 350 pt to fit the explicit
+“used” label. `UsageSummary` sees only visible rows, skipping stale and undated readings when
+choosing the highest percentage. The bar continues to show percentage used. The light and
+dark [preview](../menu-usage-only.png) uses synthetic data.
+
+The host keeps the free Codex poll and reads recent rollout files for account limits. It
+skips the paid fallback, the session and project paths and Claude transcript token counts.
+Existing hooks can still write their own files. Switching modes does not uninstall them.
+
+**Measured locally** with the checkout's rebuilt DeckhandBLE.app and a temporary home.
+Five alternating starts per mode, 20,000 synthetic Claude records, a cached Claude reading,
+two Codex account fixtures, Antigravity off, no network calls. Median process launch to first
+tick in host.log was 63 ms for Usage Only and 111 ms for Usage & Sessions. Both carried
+the same account figures. The usage-only host logged `sessions(0)=[]` and omitted token counts.
+These numbers describe this fixture, with no measurement of sustained CPU, energy or network
+latency.
+
+**Checked** with the macOS 14 Sparkle compile and development build, `--pace-check`,
+`--legibility-check`, `--pair-check`, `--sound-check`, the mode and agent host checks,
+and the offscreen previews. An AppKit popup with synthetic data populated on open.
+Live menu capture failed. First-run registration, switching a live installation and
+real account refreshes were not exercised.
+
+## Linked usage folders (2026-12-31)
+
+Settings › Agents now includes explicit account folders alongside the automatic discovery
+described above. `AccountFolders.swift` writes an atomic JSON array to
+`~/.claude/deckhand-accounts.json`. Each row stores a local UUID, provider, absolute directory
+and short label. The host returns `profiles=<uuid>:<state>:<key>;...` separately from
+`accts=` so Settings can explain a duplicate, unavailable or waiting login before it has
+any readings. The account key still identifies the visibility preferences. Renaming a
+folder's label preserves them. The menu renders only accounts with measured windows.
+
+`--agents-preview <dir> --sample-folders` uses a synthetic linked Codex login and duplicate
+Claude login. `--pace-check` tests link persistence, status mapping, the fixed quota width,
+partial log lines and stale ticks. The menu now tries 4 KiB before the 32 KiB fallback in
+Usage Only. A tick with a host timestamp older than 15 seconds enters the existing bounded
+hold even if the heartbeat is fresh. A temporarily missing Antigravity reading can reserve
+a column of dashes during recovery. No old percentage is copied into that column.

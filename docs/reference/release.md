@@ -131,12 +131,15 @@ The setup window (`SetupFlow`) shows the next step, derived from the machine eve
    to `~/Deckhand-backups`, clears the old app's `wantRunning`, quits it, and opens Login
    Items when the old app was running, because one app cannot remove another's login item
    and it otherwise came back at login as a second boat.
-3. **Hooks, with consent** - lists every change first. Backs up, copies the scripts, links
+3. **Mode** (added 2026-12-31) — first-run setup offers Usage Only before the hooks
+   question. It skips that question and proceeds to Start. An explicit Install from
+   Settings › Claude Code still goes through consent.
+4. **Hooks, with consent** - lists every change first. Backs up, copies the scripts, links
    `~/.claude/deckhand-node` to the bundled Node, runs the installers with `--node`.
    Ownership is by script name (`hook-command.mjs`), so install.sh's `node ...` entries are
    REWRITTEN in place, never duplicated; their stale `timeout: 100` (from before the hook
    could wait 24h) is corrected on the way.
-4. **Start** - opens the helper once so macOS can ask for Bluetooth (the way install.sh
+5. **Start** - both modes without hardware go straight to registration. Deckhand Display opens the helper once so macOS can ask for Bluetooth (the way install.sh
    always has), waits for the heartbeat's `ble` field, then registers the agent. A refusal
    continues USB-only. The spike also showed a launchd-started host reaching `poweredOn`,
    but only with the permission already granted, so the `open` step is kept.
@@ -161,3 +164,12 @@ hooks with no `node` on PATH; ccusage working; Sparkle 0.1.0 -> 0.1.1 downloaded
 installed on quit, host restarted, hooks refreshed. Not verified: a Mac with no Node or
 Homebrew at all (the `otool` gate stands in for it), a first-time Bluetooth prompt raised
 by launchd, Uninstall, and a notched screen's bar fitting.
+
+## Local bundle size check (2026-12-31)
+
+The staged tree drops native build headers, type declarations, source maps, noble's
+tests and its duplicate binding when byte-identical. Both native module checks run
+after pruning. On this arm64 Mac, `du -sk` measured 118,384 KiB for signed build 783
+and 115,940 KiB for signed build 784. The bundled host dependencies alone went from
+4,528 to 2,012 KiB. These figures cover installed disk blocks. Neither DMG size nor a
+hardware connection was measured for these local builds.

@@ -12,15 +12,23 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseSoftwareOnly, readSoftwareOnly, SOFTWARE_ONLY_PAIR_REFUSAL } from "./display-mode.mjs";
+import { parseDisplayMode, readDisplayMode, SOFTWARE_ONLY_PAIR_REFUSAL } from "./display-mode.mjs";
 
 const SELFTEST = process.argv.includes("--selftest");
+const SELFTEST_USAGE = process.argv.includes("--selftest-usage");
 const SELFTEST_START = process.argv.includes("--selftest-start");
 let pass = 0;
 const fails = [];
 const ok = (c, w) => (c ? pass++ : fails.push(w));
 
 // ---- behaviour ----
+const parseSoftwareOnly = (s) => parseDisplayMode(s).softwareOnly;
+const readSoftwareOnly = (file) => readDisplayMode(file).softwareOnly;
+ok(parseDisplayMode('{"display":false,"usageOnly":true}').usageOnly, "usage only with no display");
+for (const s of ['{}', 'null', '{"usageOnly":true}', '{"display":true,"usageOnly":true}',
+                 '{"display":false}', '{"display":false,"usageOnly":1}', '{"display":false,"usageOnly":"true"}']) {
+  ok(!parseDisplayMode(s).usageOnly, `sessions stay on for ${s}`);
+}
 ok(parseSoftwareOnly('{"display":false}') === true, "B1 {\"display\":false} is software only");
 ok(parseSoftwareOnly('{"display":true}') === false, "B2 {\"display\":true} is a display");
 ok(parseSoftwareOnly("{}") === false, "B3 a file without the key is a display (the old behaviour)");
@@ -44,6 +52,7 @@ ok(/Settings > General/.test(SOFTWARE_ONLY_PAIR_REFUSAL) && SOFTWARE_ONLY_PAIR_R
 
 // ---- structure: host/index.mjs ----
 let idx = fs.readFileSync(path.join(import.meta.dirname, "index.mjs"), "utf8");
+if (SELFTEST_USAGE) idx = idx.replace("USAGE_ONLY ? readQuotaAccounts(agents) : readSessions(agents)", "readSessions(agents)");
 if (SELFTEST) idx = idx.replace("  if (SOFTWARE_ONLY) return;\n  console.log(\"BLE: scanning", "  console.log(\"BLE: scanning");
 if (SELFTEST_START) idx = idx.replace(/if \(SOFTWARE_ONLY\) \{\n  console\.log\(\n    `Mode: software only/, "connectUsb();\nstartBle();\nif (SOFTWARE_ONLY) {\n  console.log(\n    `Mode: software only");
 const sfails = [];
@@ -57,8 +66,8 @@ const fnBody = (sig) => {
 };
 const before = (body, a, b) => body.indexOf(a) >= 0 && body.indexOf(b) >= 0 && body.indexOf(a) < body.indexOf(b);
 
-sok(/^import \{ readSoftwareOnly, [^}]*\} from "\.\/display-mode\.mjs";$/m.test(idx), "S1 index.mjs imports readSoftwareOnly");
-sok(/^const SOFTWARE_ONLY = readSoftwareOnly\(\);$/m.test(idx), "S2 SOFTWARE_ONLY is read from the file, once, at module level");
+sok(/^import \{ readDisplayMode, [^}]*\} from "\.\/display-mode\.mjs";$/m.test(idx), "S1 index.mjs imports readDisplayMode");
+sok(/^const \{ softwareOnly: SOFTWARE_ONLY, usageOnly: USAGE_ONLY \} = readDisplayMode\(\);$/m.test(idx), "S2 SOFTWARE_ONLY is read from the file, once, at module level");
 const scan = fnBody("function startBleScan(");
 sok(before(scan, "if (SOFTWARE_ONLY) return;", "noble.startScanningAsync"),
   "S3 startBleScan() returns in software-only mode BEFORE it starts a noble scan");
@@ -78,12 +87,30 @@ sok(before(idx, "if (SOFTWARE_ONLY && (command === \"PAIRSCAN\" || command.start
   'if (command === "PAIRSCAN") return pairCommand("PAIRSCAN"'),
   "S8 PAIRSCAN/PAIRSTART are refused by name in software-only mode, before they reach noble");
 
-if (SELFTEST || SELFTEST_START) {
-  if (sfails.length) {
+const usage = fnBody("async function readUsage(");
+const accounts = fnBody("async function readQuotaAccounts(");
+const rollout = fnBody("async function readCodexSessions(");
+const refresh = fnBody("async function maybeRefreshCodexUsage(");
+sok(/usageOnly: USAGE_ONLY,/.test(hb), "S9 usage-only mode in the live heartbeat");
+sok(/const countTokens = agents\.claude && !USAGE_ONLY;\s*if \(countTokens\) \{\s*const tokensRun = kickTokens/.test(usage),
+  "S10 no Claude transcript token scan in usage-only mode");
+sok(usage.includes("USAGE_ONLY ? readQuotaAccounts(agents) : readSessions(agents)") &&
+    usage.includes("USAGE_ONLY ? Promise.resolve({}) : countInventory()"),
+  "S11 skip session records and project inventory in usage-only mode");
+sok(accounts.includes('if (agents.codex) await track("usage:codex", readCodexSessions())') &&
+    accounts.includes("return { list: [], total: 0, hiddenAsking: 0 }") &&
+    before(rollout, "note(roll, f.mtimeMs);\n    if (USAGE_ONLY) continue;", "out.push({"),
+  "S12 keep enabled Codex accounts without session rows");
+sok(before(refresh, "await pollCodexRateLimits()", "if (USAGE_ONLY) return;") &&
+    before(refresh, "if (USAGE_ONLY) return;", '"exec"'), "S13 usage only keeps the free poll and skips paid turns");
+
+if (SELFTEST || SELFTEST_START || SELFTEST_USAGE) {
+  const target = SELFTEST ? "S3 " : SELFTEST_START ? "S6 " : "S11 ";
+  if (sfails.some(f => f.startsWith(target)) && !fails.length) {
     console.log(`selftest OK: the fault was caught (${sfails[0]})`);
     process.exit(0);
   }
-  console.error("selftest FAILED: the host would touch a transport in software-only mode and nothing noticed");
+  console.error("selftest FAILED: expected a failure of " + target);
   process.exit(1);
 }
 for (const x of [...fails, ...sfails]) console.error(`FAIL ${x}`);

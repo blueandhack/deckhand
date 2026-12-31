@@ -15,7 +15,9 @@ Index: [`docs/README.md`](../README.md). The rules an agent must not miss stay i
   and `startBleScan()` also return at once, so a device switch or forget cannot start noble by the
   back door, and PAIRSCAN/PAIRSTART are refused by name. Read once - the app restarts the host to
   change it - and reported as `softwareOnly` in the heartbeat. Everything else (sessions, usage,
-  hooks, the trigger file) runs unchanged. See [`menu-bar.md`](menu-bar.md), "Software only".
+  hooks, the trigger file) runs unchanged for that file. **Added 2026-12-31** — with
+  `"usageOnly":true` alongside `"display":false`, the host also skips session collection,
+  Claude transcript token counts, project inventory and the paid Codex fallback. See [`menu-bar.md`](menu-bar.md), "Software only".
 - **THE HOST DRIVES EVERY BOARD ON THE DESK, NOT THE FIRST ONE.** `findUsbPort()` used
   `.find()` and returned the first port `SerialPort.list()` matched. That was invisible for
   as long as there was one board; with two cabled it drove whichever the OS enumerated
@@ -550,3 +552,36 @@ Uninstall belong to the main process's updater. **Not done.**
 **Still spawned, and left alone:** `agy -p /usage` reaches 96-176 MB for a few seconds, at most
 every 5 minutes, and only when no Antigravity app answers on its local server; `git` (~7 MB) runs
 per live session per tick for the branch name.
+
+## Usage Only and linked accounts (2026-12-31)
+
+The host keeps the five-second heartbeat and publishes it by rename. An obsolete watchdog
+generation checks its generation before publishing results. In software-only modes it skips
+loading serialport and noble, preparing the wire payload and searching for a command file
+every half second. The command file is checked once per five seconds in these modes.
+Usage Only also skips loading SQLite and walks Codex history at most once a minute in
+steady state. A changed folder list invalidates that interval. Each tick still merges free
+CLI results and ages reset times. Session modes retain the five-second walk.
+
+The explicit folder list in [the menu reference](menu-bar.md) augments existing discovery.
+Each chosen Codex home uses the free CLI read with its own child environment. Only one
+free Codex read can be in flight, including the main account. Other homes cannot supply the
+default account when its auth file goes missing. Linked logins precede discovered ones and
+refresh timestamps no longer reorder columns. Claude folders share the existing per-directory
+Keychain service and backoff. A duplicate account UUID is skipped. A Keychain timeout is
+a retryable error and a cached OAuth snapshot must belong to the same Claude identity.
+
+`node host/account-profiles-check.mjs` exercises the reader, independent retries, an in-flight
+unlink, wrong-account replies, stable ordering and a stand-in CLI. A separate run with the
+signed helper, temporary home and stand-in CLI showed two different limits while a third
+login failed, followed by rename and unlink without restart. Multiple real provider logins
+and a physical display have not been tested with this change.
+
+**Local comparison of signed builds 783 and 784.** Each bundled launcher ran for
+57 seconds with its own temporary home in Usage Only, 250 synthetic 64 KiB Codex
+rollouts, the other providers disabled and a stand-in CLI that exits unsuccessfully.
+Both produced 12 ticks with the expected percentage. One run per build using
+`wait4` measured 0.276 vs 0.141 CPU seconds and 58.8 vs 56.7 MiB peak RSS.
+This covers startup and the first minute of the host only. The next scheduled
+history walk falls outside that interval. It does not establish sustained savings
+or measure the memory of the Swift menu, Settings, or a running provider CLI.

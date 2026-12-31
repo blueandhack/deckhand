@@ -4,10 +4,50 @@
 
 ---
 
+## Check usage without a board
+
+In builds with the mode picker, choose **Usage Only** in setup or **Settings › General**.
+Click the boat in the menu bar. The first two lines show the limit with the least remaining
+percentage among your visible, recent readings, plus the countdown and local reset time.
+The numbers beside the boat and the bars below the summary show **percent used**.
+Hover over a row to see the remaining percentage and how your usage compares with time elapsed.
+
+![Usage Only preview in light and dark appearances with sample readings](../menu-usage-only.png)
+
+Click an agent heading to choose which agents and accounts appear. If the menu is empty,
+click **Choose Agents and Accounts…** and check that you're signed in to your tools.
+Readings more than 15 minutes old are marked stale and excluded from the summary.
+
+**Usage Only** works without hooks. It leaves existing hooks installed, hides session alerts
+and dictation, and skips USB, Bluetooth, session collection and Claude transcript token counts.
+It reads recent Codex rollout files for account limits and never starts a paid Codex refresh turn.
+If you want sessions too, choose **Usage & Sessions**. Choose **Deckhand Display** for hardware.
+Changing modes restarts a running host and keeps your visibility and alert preferences.
+
+## See more than one account
+
+Open **Settings › Agents** and click **Add Codex Account…** or **Add Claude Code Account…**.
+Choose the folder for an existing sign-in. Hidden folders are visible in the picker.
+
+| Provider | Choose this folder | Example |
+|---|---|---|
+| Codex | A trusted `CODEX_HOME` containing `auth.json` | `~/.codex-work` |
+| Claude Code | A `CLAUDE_CONFIG_DIR` containing `.claude.json` with its own Claude Code Keychain login | `~/.claude-personal` |
+
+Give it a short name like **Work**. Deckhand uses that name in the menu and its local log.
+The account row shows whether a login needs attention. Once a reading arrives, choose
+**Beside the icon** or **In the menu** independently. Up to three extra accounts per
+provider fit in each place. Use the **…** menu to rename an account or unlink its folder.
+Unlinking leaves your login intact. Standard folders and recent Codex activity may still
+appear through automatic discovery. Uncheck both boxes to hide those readings.
+
+The default accounts stay on the hardware display. Additional accounts appear on this Mac.
+Deckhand doesn't change your active login. Antigravity provides one set of usage limits.
+
 ## Menu-bar app (optional)
 
 If you'd rather not touch the terminal, `mac-app/` is a tiny native
-menu-bar controller (Swift, macOS 13+). Build and launch it:
+menu-bar controller (Swift, macOS 14+). Build and launch it:
 
 ```
 mac-app/build.sh
@@ -24,19 +64,18 @@ window (General), so it stays gone after a reboot until you do.
 repo's absolute path into `Info.plist` as `DeckhandHostDir`. **Re-run `build.sh`
 after moving the repo**, or it will point at a directory that no longer exists.
 
-It puts an origami paper-boat icon in the menu bar. **The dropdown is for
-looking**: where the host stands, what quota is left, who is waiting on you and
-the last dictation, then just three things to do — **Start / Stop Deckhand**,
-**Pair New Device…** and **Settings…** (⌘,) — and Quit. (The released app adds
-**Check for Updates…**.)
+Look for the paper boat in the menu bar. With a display, its menu shows connection
+status, usage, sessions and the last dictation. You can also start or stop Deckhand,
+pair a device, open **Settings…** (⌘,) or quit. The released app adds **Check for Updates…**.
 
 **Every preference is in the Settings window**, grouped by the question you arrive
 with:
 
 | Pane | What is in it |
 |---|---|
-| **General** | Is it running (with Restart / Stop and the host log), *Open Deckhand at login*, and what happens when a session needs you: *Answer prompts on the display* and the alert *Sound* |
-| **Menu Bar** | A live preview of what sits beside the boat, and switches for Claude usage, Codex usage, session counts, the needs-input count, *Hide usage and session counts while a display is connected*, and *Colourful icon* |
+| **General** | Mode, whether it is running (with Restart / Stop and the host log), *Open Deckhand at login*, and what happens when a session needs you: *Answer prompts on the display* and the alert *Sound* |
+| **Menu Bar** | A live preview of what sits beside the boat, and switches for session counts, the needs-input count, *Hide usage and session counts while a display is connected*, and *Colourful icon* |
+| **Agents** | Turn each agent on or off and choose which accounts appear beside the boat or in the dropdown |
 | **Devices** | Every paired display with how it is connected and its battery, *Forget…* per display, *Pair New Device…*, which display Bluetooth follows (shown once you have two), and **this Mac on the display**: its name and its icon |
 | **Claude Code** | Whether the hooks are installed, with Install / Repair / Remove in the released app |
 | **About** | Version, update settings (released app), the host log, run setup again, uninstall |

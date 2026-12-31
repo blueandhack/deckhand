@@ -62,6 +62,7 @@ func writeMenuPreview(to path: String, _ m: NSMenu, bar: NSAttributedString? = n
     // times, header notes) wrapped onto a line of its own here and nowhere else.
     let pad: CGFloat = 14, W: CGFloat = MENU_RIGHT_TAB + pad * 2 + 4
     var rows: [(NSAttributedString?, CGFloat)] = []
+    var disabled = Set<Int>()
     // THE BAR LABEL GOES IN FIRST, because it is now the one surface whose
     // colours cannot be checked any other way: `--menu-dump` prints `.string`
     // and drops them, and `screencapture` needs a TCC grant this process does
@@ -75,7 +76,7 @@ func writeMenuPreview(to path: String, _ m: NSMenu, bar: NSAttributedString? = n
     }
     for it in m.items where !it.isHidden {
         if it.isSeparatorItem { rows.append((nil, 11)); continue }
-        var a = it.attributedTitle ?? NSAttributedString(
+        let a = it.attributedTitle ?? NSAttributedString(
             string: it.title, attributes: [.font: F_BODY, .foregroundColor: NSColor.labelColor])
         // DISABLED ROWS ARE DIMMED HERE, because AppKit dims them on the glass and
         // this preview did not - which is exactly how a shipped defect stayed
@@ -83,7 +84,7 @@ func writeMenuPreview(to path: String, _ m: NSMenu, bar: NSAttributedString? = n
         // was tuned against a full-strength render and landed at 0.076 effective
         // alpha in the real menu, fainter than the value that had been rejected
         // for being too faint. An instrument that flatters is worse than none.
-        if !it.isEnabled { a = dimmedForDisabled(a) }
+        if !it.isEnabled { disabled.insert(rows.count) }
         let h = a.boundingRect(with: CGSize(width: W - pad * 2, height: 400),
                                options: [.usesLineFragmentOrigin]).height
         rows.append((a, max(22, h + 8)))
@@ -96,8 +97,11 @@ func writeMenuPreview(to path: String, _ m: NSMenu, bar: NSAttributedString? = n
                 (col == 0 ? NSColor(white: 0.97, alpha: 1) : NSColor(white: 0.13, alpha: 1)).set()
                 CGRect(x: x0, y: 0, width: W, height: H).fill()
                 var y = pad
-                for (a, h) in rows {
-                    if let a = a {
+                for (i, row) in rows.enumerated() {
+                    let (title, h) = row
+                    if let title {
+                        // Resolve semantic colors inside each appearance.
+                        let a = disabled.contains(i) ? dimmedForDisabled(title) : title
                         a.draw(with: CGRect(x: x0 + pad, y: y + 3, width: W - pad * 2, height: h),
                                options: [.usesLineFragmentOrigin])
                     } else {

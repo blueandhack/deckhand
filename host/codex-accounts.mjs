@@ -44,7 +44,7 @@ export function liveWindows(rl, nowMs) {
 /// mainAccount: auth.json's account id, or null when unknown.
 /// labels: Map<accountId, label> - a CODEX_HOME's label for the account signed in there.
 /// Returns { main: { rl, at } | null, extras: [{ agent, key, label, windows, ageSec }] }.
-export function splitCodexAccounts({ readings, mainAccount, labels = new Map(), nowMs = Date.now() }) {
+export function splitCodexAccounts({ readings, mainAccount, labels = new Map(), otherHomes = new Map(), nowMs = Date.now() }) {
   let main = null;
   if (mainAccount) {
     // The signed-in account's own reading, or failing that one with no creator id.
@@ -55,9 +55,16 @@ export function splitCodexAccounts({ readings, mainAccount, labels = new Map(), 
   } else {
     for (const r of readings.values()) if (!main || r.at > main.at) main = r;
   }
+  // Choose the primary ONLY from its own home, even while auth.json is
+  // missing. Readings from other homes never become the device figure.
+  const mainId = mainAccount || [...readings].find(([, r]) => r === main)?.[0];
+  const all = new Map(readings);
+  for (const [id, r] of otherHomes) {
+    if (id && (!all.has(id) || all.get(id).at < r.at)) all.set(id, r);
+  }
   const extras = [];
-  for (const [id, r] of readings) {
-    if (!id || id === mainAccount || (!mainAccount && r === main)) continue;
+  for (const [id, r] of all) {
+    if (!id || id === mainId) continue;
     const windows = liveWindows(r.rl, nowMs);
     if (!windows.length) continue;
     const key = codexAccountKey(id);
@@ -70,7 +77,10 @@ export function splitCodexAccounts({ readings, mainAccount, labels = new Map(), 
       at: r.at,
     });
   }
-  // Newest first, so the account used most recently is the one a cap would keep.
-  extras.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  // A refresh should never move a column under the pointer. Linked homes
+  // first in Settings order, then historical accounts by stable key.
+  const order = new Map([...labels.keys()].map((id, i) => [codexAccountKey(id), i]));
+  extras.sort((a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity) ||
+    a.key.localeCompare(b.key));
   return { main, extras: extras.map(({ at, ...e }) => e) };
 }

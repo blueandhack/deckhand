@@ -22,9 +22,9 @@ import fs from "node:fs/promises";
 import { createWriteStream, createReadStream, renameSync, statSync, appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, unlinkSync, readdirSync } from "node:fs";
 import readline from "node:readline";
 import crypto from "node:crypto";
-import { SerialPort } from "serialport";
-import noble from "@abandonware/noble";
-import { DatabaseSync } from "node:sqlite";
+import { profileReader, profilePoller } from "./account-profiles.mjs";
+import { KEYCHAIN_PREFIX } from "./claude-accounts.mjs";
+import { codexAccountKey } from "./codex-accounts.mjs";
 import { mergeById, mergeAntigravity } from "./sessions-merge.mjs";
 import { readAntigravitySessions } from "./gemini-sessions.mjs";
 import { readGeminiQuota, readGeminiQuotaFromCli, quotaField, ageQuota, antigravityDeviceUsage } from "./gemini-quota.mjs";
@@ -53,7 +53,7 @@ import { classifyStall, stallMessage, makeAwaitTracker, describePending } from "
 import { pickTokens } from "./ccusage.mjs";
 import { makeClaudeTokens } from "./claude-tokens.mjs";
 import { makeAgentSwitches, agentOf, describeOff } from "./agents.mjs";
-import { readSoftwareOnly, DISPLAY_FILE, SOFTWARE_ONLY_PAIR_REFUSAL } from "./display-mode.mjs";
+import { readDisplayMode, DISPLAY_FILE, SOFTWARE_ONLY_PAIR_REFUSAL } from "./display-mode.mjs";
 import { sessionFate, pidAlive, socketPid } from "./session-liveness.mjs";
 // The wireless-pairing derivations. Pure functions with no I/O and no clock,
 // pinned byte for byte against pairing.ino by pair-crypto-check.mjs - do not
@@ -1230,6 +1230,8 @@ async function pollOauthUsage() {
 // so one account being rate-limited never holds the other back. Its readings go on the
 // tick line as `accts=` for the menu-bar app and NOWHERE ELSE: the device's payload is
 // unchanged (usage.ino keys accounts by link, one per Mac).
+const currentProfiles = profileReader(os.homedir());
+let profiles = currentProfiles();
 const extraAccounts = new Map();   // tag -> { label, dir, service, usage, state }
 let extraAccountsSig = "";
 const extraStateFile = (kind, tag) => path.join(RUNTIME_DIR, `oauth-${kind}-${tag}.json`);
@@ -1241,12 +1243,15 @@ async function discoverExtraAccounts() {
   try {
     entries = await fs.readdir(os.homedir());
   } catch {}
-  return discoverConfigDirs({
+  const automatic = discoverConfigDirs({
     home: os.homedir(),
     envList: process.env.DECKHAND_CLAUDE_CONFIG_DIRS,
     homeEntries: entries,
     hasClaudeJson: (d) => existsSync(path.join(d, ".claude.json")),
   });
+  const linked = profiles.filter(p => p.agent === "claude")
+    .map(p => ({ ...p, service: KEYCHAIN_PREFIX + "-" + p.tag }));
+  return [...linked, ...automatic.filter(a => !linked.some(p => p.tag === a.tag))];
 }
 
 // Names only (no -w): whether the account is signed in at all, without reading a secret.
@@ -1254,19 +1259,24 @@ async function keychainHasItem(service) {
   try {
     await execFileAsync("security", ["find-generic-password", "-s", service], { timeout: KEYCHAIN_TIMEOUT_MS });
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (err.code === 44) return false; // item not found
+    throw err; // a locked Keychain or timeout must not erase the last reading
   }
 }
 
-async function pollOneExtraAccount(e) {
+async function pollOneExtraAccount(e, seen) {
   // The same account signed into two dirs is ONE quota: show it once, as the main one.
   let key = "";
   try {
     key = accountKey(JSON.parse(await fs.readFile(path.join(e.dir, ".claude.json"), "utf8")));
   } catch {}
   if (key && key === acctKey) return (e.state = "same-as-main");
+  if (!key && e.id) return (e.state = "signed-out");
+  if (key && seen.has(key)) return (e.state = "duplicate");
+  if (e.usage && e.usage.owner !== key) e.usage = null;
   if (!(await keychainHasItem(e.service))) return (e.state = "signed-out");
+  if (key) seen.add(key);
 
   try {
     const { notBefore } = JSON.parse(await fs.readFile(extraStateFile("backoff", e.tag), "utf8"));
@@ -1292,16 +1302,33 @@ async function pollOneExtraAccount(e) {
   }
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   await fs.rm(extraStateFile("backoff", e.tag), { force: true });
-  e.usage = parseOauthUsage(await resp.json());
+  e.usage = { ...parseOauthUsage(await resp.json()), owner: key };
   await fs.writeFile(extraStateFile("usage", e.tag), JSON.stringify(e.usage)).catch(() => {});
   return (e.state = "ok");
 }
 
+let extraTimer, extraBusy = false, extraPending = false;
 async function pollExtraAccounts() {
+  if (extraBusy) { extraPending = true; return; }
+  clearTimeout(extraTimer);
+  extraBusy = true;
+  try {
+    await updateClaudeAccounts();
+  } catch {
+    console.error("Claude account discovery failed. Will retry.");
+  } finally {
+    extraBusy = false;
+    extraTimer = setTimeout(pollExtraAccounts, extraPending ? 0 : OAUTH_POLL_INTERVAL_MS);
+    extraPending = false;
+  }
+}
+async function updateClaudeAccounts() {
   if (agentSwitches().claude) {
     const found = await discoverExtraAccounts();
     for (const tag of [...extraAccounts.keys()]) if (!found.some((a) => a.tag === tag)) extraAccounts.delete(tag);
+    const seen = new Set();
     for (const a of found) {
+      if (!agentSwitches().claude) break;
       let e = extraAccounts.get(a.tag);
       if (!e) {
         e = { ...a, usage: null, state: "new" };
@@ -1311,9 +1338,9 @@ async function pollExtraAccounts() {
         } catch {}
         extraAccounts.set(a.tag, e);
       }
-      Object.assign(e, { label: a.label, dir: a.dir, service: a.service });
+      Object.assign(e, { label: a.label, dir: a.dir, service: a.service, id: a.id });
       try {
-        await pollOneExtraAccount(e);
+        await pollOneExtraAccount(e, seen);
       } catch (err) {
         e.state = "error";
         console.error(`OAuth usage (${e.label}): ${err.message}`);
@@ -1324,11 +1351,10 @@ async function pollExtraAccounts() {
     if (sig !== extraAccountsSig) {
       extraAccountsSig = sig;
       console.log(sig
-        ? `Claude accounts: also polling ${[...extraAccounts.values()].map((e) => `${e.label} (${e.dir.replace(os.homedir(), "~")}, ${e.state})`).join(", ")}`
+        ? `Claude accounts: also polling ${[...extraAccounts.values()].map((e) => `${e.label} (${e.state})`).join(", ")}`
         : "Claude accounts: only the default one on this Mac.");
     }
   }
-  setTimeout(pollExtraAccounts, OAUTH_POLL_INTERVAL_MS);
 }
 
 // One reading per extra account for the tick line. The account's own statusLine cache
@@ -1337,7 +1363,8 @@ async function pollExtraAccounts() {
 async function readExtraAccounts() {
   const out = [];
   for (const e of extraAccounts.values()) {
-    if (e.state === "same-as-main" || e.state === "signed-out") continue;
+    if (["new", "duplicate", "same-as-main", "signed-out"].includes(e.state) ||
+        (e.id && !profiles.some(p => p.id === e.id))) continue;
     let cache = {};
     try {
       cache = JSON.parse(await fs.readFile(path.join(os.homedir(), ".claude", `deckhand-rate-limits-${e.tag}.json`), "utf8"));
@@ -1600,6 +1627,7 @@ async function readCodexRollout(file) {
     for (const buf of bufs) {
       for (const line of buf.toString("utf8").split("\n")) {
         if (!line.startsWith("{")) continue;
+        if (USAGE_ONLY && !line.includes('"session_meta"') && !line.includes('"rate_limits"')) continue;
         let d;
         try {
           d = JSON.parse(line);
@@ -1630,6 +1658,7 @@ async function readCodexRollout(file) {
         }
       }
     }
+    if (USAGE_ONLY) return { account: out.account, rateLimits: out.rateLimits, rateLimitsAt: out.rateLimitsAt };
     return out;
   } catch {
     return null;
@@ -1649,6 +1678,22 @@ let codexRateLimits = null;
 let codexReadings = new Map();
 // Every account other than the signed-in one, for the menu bar app's accts= field.
 let codexExtraAccounts = [];
+const codexProfiles = profilePoller(
+  home => readCodexRateLimits({ bin: CODEX_BIN, cwd: RUNTIME_DIR, home }),
+  codexSignedInAccount, () => !codexPollInFlight && agentSwitches().codex);
+const USAGE_SCAN_INTERVAL_MS = 60_000;
+let lastUsageScan = 0;
+let otherRollouts = new Map();
+let otherLabels = new Map();
+
+function profileStates() {
+  const enabled = agentSwitches();
+  return profiles.map(p => {
+    const slot = p.agent === "codex" ? codexProfiles.slots.get(p.dir) : extraAccounts.get(p.tag);
+    const key = p.agent === "codex" ? (slot?.account ? codexAccountKey(slot.account) : "-") : p.tag;
+    return [p.id, enabled[p.agent] ? slot?.state ?? "waiting" : "off", key].join(":");
+  }).join(";");
+}
 
 // Other Codex homes (`CODEX_HOME=~/.codex-work codex`): every `~/.codex-*` directory
 // holding an auth.json, or DECKHAND_CODEX_HOMES (colon-separated, `~` allowed) when set.
@@ -1685,7 +1730,7 @@ function codexSignedInAccount(home) {
   try {
     const id = JSON.parse(readFileSync(file, "utf8"))?.tokens?.account_id;
     if (typeof id === "string" && id) account = id;
-  } catch {}
+  } catch { return hit?.account ?? null; } // retry a partial write on the next tick
   codexAuthCache.set(file, { mtimeMs, account });
   return account;
 }
@@ -1704,12 +1749,12 @@ const CODEX_OTHER_HOME_MAX_AGE_MS = 8 * 24 * 3600 * 1000;
 let codexRollCache = new Map();
 
 async function readCodexSessions() {
-  let files;
-  try {
-    files = await codexRolloutFiles();
-  } catch {
-    return []; // Codex not installed, or it has never run
-  }
+  // The 5s heartbeat and reset clocks stay live. Only the fallback history
+  // walk slows down in Usage Only. A login or a free read still lands next tick.
+  const now = Date.now();
+  const primary = codexSignedInAccount(CODEX_DIR);
+  const scan = !USAGE_ONLY || !lastUsageScan || now < lastUsageScan || now - lastUsageScan >= USAGE_SCAN_INTERVAL_MS;
+  const files = scan ? await codexRolloutFiles() : [];
 
   const out = [];
   const seen = new Map();
@@ -1722,30 +1767,36 @@ async function readCodexSessions() {
     if (roll) seen.set(f.file, { mtimeMs: f.mtimeMs, size: f.size, roll });
     return roll;
   };
-  const note = (roll, mtimeMs) => {
+  const note = (roll, mtimeMs, target = codexReadings) => {
     if (!roll.rateLimits) return;
     const at = roll.rateLimitsAt ?? mtimeMs;
-    const id = roll.account ?? "";
-    const held = codexReadings.get(id);
-    if (!held || at >= held.at) codexReadings.set(id, { rl: roll.rateLimits, at });
+    const id = roll.account || "";
+    if (!id && target !== codexReadings) return;
+    const held = target.get(id);
+    if (!held || at >= held.at) target.set(id, { rl: roll.rateLimits, at });
   };
   // The other homes first: their readings only, never a session row.
+  const linked = profiles.filter(p => p.agent === "codex");
   const labels = new Map();
-  for (const home of codexHomes()) {
+  const otherHomes = scan ? new Map() : new Map(otherRollouts);
+  if (scan) otherLabels.clear();
+  for (const home of scan ? codexHomes().sort() : []) {
     const acct = codexSignedInAccount(home);
-    if (acct) labels.set(acct, path.basename(home).replace(/^\.codex-/, "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16) || "codex");
+    if (acct) otherLabels.set(acct, path.basename(home).replace(/^\.codex-/, "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16) || "codex");
     let homeFiles = [];
     try { homeFiles = await codexRolloutFiles(path.join(home, "sessions")); } catch {}
     for (const f of homeFiles) {
       if (Date.now() - f.mtimeMs > CODEX_OTHER_HOME_MAX_AGE_MS) continue;
       const roll = await rollOf(f);
-      if (roll) note(roll, f.mtimeMs);
+      if (roll) note(roll, f.mtimeMs, otherHomes);
     }
   }
   for (const f of files) {
+    if (USAGE_ONLY && Date.now() - f.mtimeMs > CODEX_OTHER_HOME_MAX_AGE_MS) continue;
     const roll = await rollOf(f);
     if (!roll) continue;
     note(roll, f.mtimeMs);
+    if (USAGE_ONLY) continue; // keep account quotas, never build a session row
     if (Date.now() - f.mtimeMs > SESSION_STALE_MS) continue;
     // Subagent threads are Codex talking to itself (auto-review, guardian). They are
     // not something a person is waiting on, and they would crowd the 6-row list.
@@ -1768,8 +1819,22 @@ async function readCodexSessions() {
       agent: "codex",
     });
   }
-  codexRollCache = seen; // only files that still exist, so the cache cannot outgrow the walk
-  const split = splitCodexAccounts({ readings: codexReadings, mainAccount: codexSignedInAccount(CODEX_DIR), labels });
+  if (scan) {
+    lastUsageScan = now;
+    otherRollouts = new Map(otherHomes);
+    codexRollCache = seen;
+  }
+  // Start one free read in the background. Never put a CLI timeout on the tick.
+  codexProfiles.poll(linked, primary).catch(() => {});
+  for (const p of linked) {
+    const slot = codexProfiles.slots.get(p.dir);
+    if (!slot?.account || slot.state === "duplicate") continue;
+    labels.set(slot.account, p.label);
+    if (slot.reading && (!otherHomes.has(slot.account) || otherHomes.get(slot.account).at < slot.reading.at))
+      otherHomes.set(slot.account, slot.reading);
+  }
+  for (const [id, label] of otherLabels) if (!labels.has(id)) labels.set(id, label);
+  const split = splitCodexAccounts({ readings: codexReadings, mainAccount: codexSignedInAccount(CODEX_DIR), labels, otherHomes });
   codexRateLimits = split.main ? { ...split.main.rl, at: split.main.at } : null;
   codexExtraAccounts = split.extras;
   return out;
@@ -1818,7 +1883,7 @@ let codexPollFirst = true;     // this process has not asked yet
 let codexPollSaid = "";        // log the edge, not every poll
 
 async function pollCodexRateLimits() {
-  if (codexPollInFlight) return;
+  if (codexPollInFlight || codexProfiles.busy) return;
   codexPollInFlight = true;
   try {
     const lastAttemptMs = await readStamp(CODEX_POLL_STATE);
@@ -1827,7 +1892,12 @@ async function pollCodexRateLimits() {
     await fs.writeFile(CODEX_POLL_STATE, JSON.stringify({ at: Date.now() })).catch(() => {});
     let said;
     try {
-      const { rl, account } = await readCodexRateLimits({ bin: CODEX_BIN, cwd: RUNTIME_DIR });
+      const before = codexSignedInAccount(CODEX_DIR);
+      const { rl, account } = await readCodexRateLimits({ bin: CODEX_BIN, cwd: RUNTIME_DIR, home: CODEX_DIR });
+      if (before !== codexSignedInAccount(CODEX_DIR) || (before && account && before !== account)) {
+        codexPollFirst = true;
+        return; // a login changed during the read; never assign it by guesswork
+      }
       codexPollFailed = false;
       said = "Codex: usage read from the CLI every 5m (no model turn).";
       // Switched off while the read was out: noteAgents() has dropped the readings.
@@ -1866,6 +1936,7 @@ async function readStamp(file) {
 async function maybeRefreshCodexUsage() {
   await pollCodexRateLimits();
   if (!codexPollFailed) return; // the free read works, or has not answered yet
+  if (USAGE_ONLY) return; // checking usage must never spend a Codex turn in this mode
   const ageSec = codexRateLimits?.at
     ? Math.round((Date.now() - codexRateLimits.at) / 1000)
     : null;
@@ -3128,12 +3199,13 @@ function kickGeminiQuota() {
   geminiQuotaAskedAt = Date.now();
   geminiQuotaInFlight = (async () => {
     const fromApp = await readGeminiQuota();
+    if (!agentSwitches().antigravity) return;
     if (fromApp) { geminiQuota = { list: fromApp, at: Date.now(), src: "app" }; return; }
     if (Date.now() - geminiQuotaCliAskedAt < GEMINI_QUOTA_CLI_EVERY_MS) return;
     // Stamped BEFORE the spawn, so a hang or a crash still counts as an attempt.
     geminiQuotaCliAskedAt = Date.now();
     const fromCli = await readGeminiQuotaFromCli();
-    if (fromCli) geminiQuota = { list: fromCli, at: Date.now(), src: "cli" };
+    if (fromCli && agentSwitches().antigravity) geminiQuota = { list: fromCli, at: Date.now(), src: "cli" };
   })()
     .catch(() => {})
     .finally(() => { geminiQuotaInFlight = null; });
@@ -3160,23 +3232,47 @@ function geminiQuotaLine() {
 const agentSwitches = makeAgentSwitches();
 // SOFTWARE ONLY (host/display-mode.mjs): no display, so no USB port is opened and
 // Bluetooth is never started. Read ONCE here - the app restarts the host to change it.
-const SOFTWARE_ONLY = readSoftwareOnly();
+const { softwareOnly: SOFTWARE_ONLY, usageOnly: USAGE_ONLY } = readDisplayMode();
+// Don't load the hardware drivers on a Mac that never uses them.
+const SerialPort = SOFTWARE_ONLY ? null : (await import("serialport")).SerialPort;
+const noble = SOFTWARE_ONLY ? null : (await import("@abandonware/noble")).default;
+const DatabaseSync = USAGE_ONLY ? null : (await import("node:sqlite")).DatabaseSync;
 let agentsSeen = null;
 function noteAgents(agents) {
   const sig = describeOff(agents);
   if (sig === agentsSeen) return;
   if (agentsSeen !== null || sig) console.log(sig ? `Agents: OFF - ${sig} (not read, not shown).` : "Agents: all on.");
+  if (agentsSeen?.includes("claude") && agents.claude) pollExtraAccounts();
   agentsSeen = sig;
-  if (!agents.codex) { codexRateLimits = null; codexRollCache = new Map(); codexReadings = new Map(); codexExtraAccounts = []; codexPollFirst = true; }
+  if (!agents.claude) extraAccounts.clear();
+  if (!agents.codex) { codexRateLimits = null;
+    codexAuthCache.clear(); codexRollCache.clear(); codexReadings.clear(); codexExtraAccounts = [];
+    codexPollFirst = true; codexProfiles.slots.clear(); lastUsageScan = 0;
+    otherRollouts.clear(); otherLabels.clear();
+  }
   // The ask stamps too, so switching it back on asks at once instead of waiting out
   // the minute (or the CLI's five) since the last ask before it was switched off.
   // Measured: without this, usage stayed absent for every tick of a 25s window after.
   if (!agents.antigravity) { geminiQuota = null; geminiQuotaAskedAt = 0; geminiQuotaCliAskedAt = 0; }
 }
 
+// Codex's rollout reader also merges the free CLI poll with per-account readings.
+// Keep that step without opening the hooks directory, querying the conversation
+// index, reading Claude transcripts, or starting git for each live session.
+async function readQuotaAccounts(agents) {
+  if (agents.codex) await track("usage:codex", readCodexSessions());
+  return { list: [], total: 0, hiddenAsking: 0 };
+}
+
 async function readUsage() {
   const agents = agentSwitches();
   noteAgents(agents);
+  const chosen = currentProfiles();
+  if (chosen !== profiles) {
+    profiles = chosen;
+    lastUsageScan = 0;
+    if (agents.claude) pollExtraAccounts();
+  }
   if (agents.antigravity) kickGeminiQuota();
   // The token counts are NOT on this list - see kickTokens above. The rest are
   // still gathered together and none of them can reject the tick. countInventory()
@@ -3187,14 +3283,15 @@ async function readUsage() {
   // Claude OFF: no token read and no rate-limit cache read, and the OAuth poll skips
   // its network call (pollOauthUsage) - its figures go out as "none", as on a Mac that
   // has never measured them.
-  if (agents.claude) {
+  const countTokens = agents.claude && !USAGE_ONLY;
+  if (countTokens) {
     const tokensRun = kickTokens();
     if (!tokensEverFinished) await track("tokens:first", tokensRun);
   }
   const [rateLimits, sessions, projectInventory] = await Promise.all([
     track("readRateLimits", agents.claude ? readRateLimits() : Promise.resolve({})),
-    track("readSessions", readSessions(agents)),
-    track("countInventory", countInventory()),
+    track("readSessions", USAGE_ONLY ? readQuotaAccounts(agents) : readSessions(agents)),
+    track("countInventory", USAGE_ONLY ? Promise.resolve({}) : countInventory()),
   ]);
   const fiveHour = rateLimits.five_hour;
   const sevenDay = rateLimits.seven_day;
@@ -3202,10 +3299,10 @@ async function readUsage() {
   // A finished read is reused tick after tick until the next one lands. A failed
   // read is null, and pickTokens carries the last good figures over as stale rather
   // than publishing a measured-looking zero.
-  const tokens = agents.claude
+  const tokens = countTokens
     ? pickTokens(tokensLatest ?? {}, lastTokens)
     : { sessionTokens: 0, weekAllTokens: 0, weekFableTokens: 0, stale: tokensStaleLogged };
-  if (agents.claude && !tokens.stale) lastTokens = { ...tokens };
+  if (countTokens && !tokens.stale) lastTokens = { ...tokens };
   // Logged on the EDGE, not per tick: these run every 5s and a stale-token
   // line each time would bury the tick lines it sits between.
   if (tokens.stale !== tokensStaleLogged) {
@@ -6501,7 +6598,7 @@ async function tick(generation = tickGeneration) {
       "heartbeat",
       fs
         .writeFile(
-          HOST_ALIVE,
+          HOST_ALIVE + "." + generation + ".tmp",
           JSON.stringify({
             connected: usbLinks.length > 0 || !!bleCharacteristic,
             remoteAnswer,
@@ -6516,6 +6613,7 @@ async function tick(generation = tickGeneration) {
             // Which mode THIS process started in (display-mode.mjs). The app compares
             // it with the file to tell a pending switch from an applied one.
             softwareOnly: SOFTWARE_ONLY,
+            usageOnly: USAGE_ONLY,
             // `device` = who we're actually talking to (falls back to the choice);
             // `devices`/`selected` let the menu bar render the picker without ever
             // reading the secrets file.
@@ -6564,10 +6662,15 @@ async function tick(generation = tickGeneration) {
             })),
           })
         )
+        .then(() => generation === tickGeneration
+          ? fs.rename(HOST_ALIVE + "." + generation + ".tmp", HOST_ALIVE)
+          : fs.rm(HOST_ALIVE + "." + generation + ".tmp", { force: true }))
         .catch(() => {}),
     );
 
+    if (generation !== tickGeneration) return;
     const usage = await track("readUsage", readUsage());
+    if (generation !== tickGeneration) return;
     // Fired from the tick because readUsage() is what refreshes codexRateLimits, so the
     // staleness it decides on is current. Deliberately NOT awaited: the guards inside
     // bound it to a read per 5m (a turn per 6h), and either takes seconds - awaiting it would
@@ -6578,62 +6681,65 @@ async function tick(generation = tickGeneration) {
     // its stored keys to sign this prompt's answer with. remoteAnswer tells the
     // device whether its option buttons are live or read-only, so it never
     // offers a control that can't do anything.
-    const hostEmoji = currentMacEmoji();
-    const hostTag = currentMacTag().tag;
-    // MEASURED, NOT ASSUMED. feedChar() clears its whole buffer past 16000 bytes
-    // and the remainder of the line lands in the emptied one, so an over-guard
-    // line does not merely fail to arrive - it freezes the screen for as long as
-    // the prompt causing it is pending, silently. host/to-ascii.mjs removes the
-    // char/byte multiplier that made this reachable with ordinary text; this is
-    // the backstop that does not depend on being right about every future field,
-    // and it is the only thing that covers a STALE HOOK in ~/.claude still
-    // emitting untransliterated text. What it sheds is LOGGED - a silent
-    // truncation would be the same class of defect as the freeze.
-    //
-    // ASCII FIRST, THEN FIT, and that order is load-bearing: transliteration
-    // changes the SIZE of the line (a CJK run collapses to one '?', an ellipsis
-    // grows to three dots), so fitting before it would measure a line that is not
-    // the one being written. asciiFit walks the payload STRUCTURALLY rather than
-    // checking a list of field names, because the field nobody remembered to add
-    // to the list is precisely the field that skipped the transliteration - which
-    // is how ask.voiceText got past every cap assertion in the repo. A violation
-    // is REPAIRED so the device can draw and budget for it, except on a field the
-    // device SIGNS (ask.voiceText), where repair would let the confirm screen
-    // display text that is not what gets signed - that one is SUPPRESSED instead.
-    const wire = asciiFit({
-      ...usage, hostId, hostTag, ...(acctKey ? { acct: acctKey } : {}), ...(acctTag ? { acctTag } : {}), ...(hostEmoji ? { hostEmoji } : {}), remoteAnswer, voice: lastVoice,
-      // rnonce: the credential a RESUME is signed against (see resumeNonce()
-      // above). Published unconditionally rather than "only when the device
-      // has a transcript open", because this end cannot know that and the
-      // device must already hold it when the operator types RESUME - 21 bytes
-      // a tick. A device that has never seen one refuses to send by name
-      // rather than sending something this Mac would reject.
-      rnonce: resumeNonce(),
-    });
-    if (wire.offenders.length) {
-      const sig = wire.offenders.join("|");
-      if (sig !== lastWireAsciiSig) {
-        lastWireAsciiSig = sig;
-        console.log(`Wire: NON-ASCII device-bound text at the boundary - ` +
-                    `${describeOffenders(wire.offenders)}. Whatever produces that field is ` +
-                    `skipping deviceText()/toAscii(), so its character cap is not a byte cap. ` +
-                    `Repaired so the device can draw it, EXCEPT any field the device signs, ` +
-                    `which is suppressed instead - see host/wire-ascii.mjs.`);
+    if (!SOFTWARE_ONLY) {
+      const hostEmoji = currentMacEmoji();
+      const hostTag = currentMacTag().tag;
+      // MEASURED, NOT ASSUMED. feedChar() clears its whole buffer past 16000 bytes
+      // and the remainder of the line lands in the emptied one, so an over-guard
+      // line does not merely fail to arrive - it freezes the screen for as long as
+      // the prompt causing it is pending, silently. host/to-ascii.mjs removes the
+      // char/byte multiplier that made this reachable with ordinary text; this is
+      // the backstop that does not depend on being right about every future field,
+      // and it is the only thing that covers a STALE HOOK in ~/.claude still
+      // emitting untransliterated text. What it sheds is LOGGED - a silent
+      // truncation would be the same class of defect as the freeze.
+      //
+      // ASCII FIRST, THEN FIT, and that order is load-bearing: transliteration
+      // changes the SIZE of the line (a CJK run collapses to one '?', an ellipsis
+      // grows to three dots), so fitting before it would measure a line that is not
+      // the one being written. asciiFit walks the payload STRUCTURALLY rather than
+      // checking a list of field names, because the field nobody remembered to add
+      // to the list is precisely the field that skipped the transliteration - which
+      // is how ask.voiceText got past every cap assertion in the repo. A violation
+      // is REPAIRED so the device can draw and budget for it, except on a field the
+      // device SIGNS (ask.voiceText), where repair would let the confirm screen
+      // display text that is not what gets signed - that one is SUPPRESSED instead.
+      const wire = asciiFit({
+        ...usage, hostId, hostTag, ...(acctKey ? { acct: acctKey } : {}), ...(acctTag ? { acctTag } : {}), ...(hostEmoji ? { hostEmoji } : {}), remoteAnswer, voice: lastVoice,
+        // rnonce: the credential a RESUME is signed against (see resumeNonce()
+        // above). Published unconditionally rather than "only when the device
+        // has a transcript open", because this end cannot know that and the
+        // device must already hold it when the operator types RESUME - 21 bytes
+        // a tick. A device that has never seen one refuses to send by name
+        // rather than sending something this Mac would reject.
+        rnonce: resumeNonce(),
+      });
+      if (wire.offenders.length) {
+        const sig = wire.offenders.join("|");
+        if (sig !== lastWireAsciiSig) {
+          lastWireAsciiSig = sig;
+          console.log(`Wire: NON-ASCII device-bound text at the boundary - ` +
+                      `${describeOffenders(wire.offenders)}. Whatever produces that field is ` +
+                      `skipping deviceText()/toAscii(), so its character cap is not a byte cap. ` +
+                      `Repaired so the device can draw it, EXCEPT any field the device signs, ` +
+                      `which is suppressed instead - see host/wire-ascii.mjs.`);
+        }
+      } else if (lastWireAsciiSig) {
+        lastWireAsciiSig = "";
+        console.log("Wire: device-bound text is ASCII again.");
       }
-    } else if (lastWireAsciiSig) {
-      lastWireAsciiSig = "";
-      console.log("Wire: device-bound text is ASCII again.");
+      const fitted = fitPayload(wire.payload);
+      const line = fitted.line;
+      if (fitted.dropped.length) {
+        console.log(`Wire: payload was ${fitted.was} bytes against the device's 16000-byte line ` +
+                    `buffer - sent ${fitted.bytes} after dropping ${fitted.dropped.join("; ")}`);
+      }
+      // ONE COPY PER LIVE LINK. A cabled board 2 has always received the tick
+      // twice (its USB cable and its BLE link) and the firmware is built for that;
+      // adding board 1 adds one more LINK, not a second copy to anybody.
+      await track("broadcast", broadcastToDevices(line));
     }
-    const fitted = fitPayload(wire.payload);
-    const line = fitted.line;
-    if (fitted.dropped.length) {
-      console.log(`Wire: payload was ${fitted.was} bytes against the device's 16000-byte line ` +
-                  `buffer - sent ${fitted.bytes} after dropping ${fitted.dropped.join("; ")}`);
-    }
-    // ONE COPY PER LIVE LINK. A cabled board 2 has always received the tick
-    // twice (its USB cable and its BLE link) and the firmware is built for that;
-    // adding board 1 adds one more LINK, not a second copy to anybody.
-    await track("broadcast", broadcastToDevices(line));
+    if (generation !== tickGeneration) return;
     // Read AFTER the broadcast and kept off `usage`: these never reach the device.
     // Every agent's accounts other than its main one (claude-accounts.mjs's format),
     // for the menu bar app's per-account choices. Codex's are read by readCodexSessions().
@@ -6641,12 +6747,14 @@ async function tick(generation = tickGeneration) {
       ...(agentSwitches().claude ? await track("readExtraAccounts", readExtraAccounts()) : []),
       ...(agentSwitches().codex ? codexExtraAccounts : []),
     ];
+    if (generation !== tickGeneration) return;
     console.log(
       `5h=${usage.fiveHourPct ?? "?"}% (resets ${usage.fiveHourResetInMin ?? "?"}m) ` +
         `7d=${usage.sevenDayPct ?? "?"}% (resets ${usage.sevenDayResetInMin ?? "?"}m) ` +
-        `sessionTok=${usage.sessionTokens} weekTok=${usage.weekAllTokens} ` +
-        `weekFableTok=${usage.weekFableTokens} weekFablePct=${usage.weekFablePct ?? "?"} ` +
-        `src=${usage.quotaSource} ` +
+        (USAGE_ONLY ? "usageOnly=true " :
+          `sessionTok=${usage.sessionTokens} weekTok=${usage.weekAllTokens} ` +
+          `weekFableTok=${usage.weekFableTokens} weekFablePct=${usage.weekFablePct ?? "?"} `) +
+        `src=${usage.quotaSource} measuredAt=${Date.now()} ` +
         `acct=${acctKey || "?"} ` +
         // qage/cxage are HOW OLD the two quota readings are, in seconds, and they
         // are here for the menu-bar app rather than for a human reading the log:
@@ -6674,6 +6782,7 @@ async function tick(generation = tickGeneration) {
         geminiQuotaLine() +
         // Other Claude accounts on this Mac (CLAUDE_CONFIG_DIR), for the menu only:
         // `accts=personal|5h:12:200|7d:30:9000|age:40` - see host/claude-accounts.mjs.
+        (profiles.length ? `profiles=${profileStates()} ` : "") +
         (extraAccts.length ? `accts=${formatAccountsField(extraAccts)} ` : "") +
         // The MENU's list (the device's plus Gemini), not usage.sessions: this
         // line is the menu bar's feed, and nothing reads it for the device.
@@ -6687,11 +6796,10 @@ async function tick(generation = tickGeneration) {
   } catch (err) {
     console.error("Failed to read usage:", err.message);
   }
+  if (generation !== tickGeneration) return;
   lastTickCompleted = Date.now();
   // Only the current generation may reschedule - see the watchdog below.
-  if (generation === tickGeneration) {
-    setTimeout(() => tick(generation), POLL_INTERVAL_MS);
-  }
+  setTimeout(() => tick(generation), POLL_INTERVAL_MS);
 }
 
 // `lastWatchdogRun` is what tells a hung promise from a sleeping Mac: a stuck
@@ -6880,7 +6988,7 @@ setInterval(async () => {
   } catch {
     // no trigger file waiting, nothing to do
   }
-}, 500);
+}, SOFTWARE_ONLY ? POLL_INTERVAL_MS : 500);
 
 await loadPairing();
 console.log(
@@ -6898,8 +7006,9 @@ console.log(
 if (SOFTWARE_ONLY) {
   console.log(
     `Mode: software only (${DISPLAY_FILE} says {"display":false}) - no USB port is opened and ` +
-      `Bluetooth is not started. Sessions, usage and the menu bar run as usual. ` +
-      `Settings > General > "I have a Deckhand display" turns the display back on.`
+      `Bluetooth is not started. ` +
+      (USAGE_ONLY ? "Usage only, without sessions or token counts. " : "Sessions and usage are on. ") +
+      `Settings > General > Deckhand Display turns the display back on.`
   );
 } else {
   connectUsb();
@@ -6959,7 +7068,7 @@ console.log(
   );
 }
 setTimeout(pollOauthUsage, 0);
-setTimeout(pollExtraAccounts, EXTRA_ACCOUNTS_FIRST_DELAY_MS);
+extraTimer = setTimeout(pollExtraAccounts, EXTRA_ACCOUNTS_FIRST_DELAY_MS);
 // Its own schedule, independent of pollOauthUsage's back-off (which can return early for 15 minutes).
 // The FIRST read is the startup line below, not here: it has to finish before tick() runs.
 setInterval(refreshAccountKey, OAUTH_POLL_INTERVAL_MS);
