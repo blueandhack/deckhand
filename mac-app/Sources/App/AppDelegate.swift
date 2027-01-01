@@ -7,6 +7,8 @@ import Sparkle
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem!
+    var compactMenu: NSMenu!
+    var overview: NSPopover?
     let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let deviceLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let q5 = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -25,13 +27,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let geminiHeader = AppDelegate.agentHeading()
     // One row per Gemini quota WINDOW (a group has up to two), a fixed pool shown or hidden like the
     // session rows (never added or removed while the menu may be open).
-    let geminiRows = (0..<6).map { _ in NSMenuItem(title: "", action: nil, keyEquivalent: "") }
+    let geminiRows = (0..<UsageReport.modelLimit).map { _ in NSMenuItem(title: "", action: nil, keyEquivalent: "") }
     // Other accounts on this Mac (`accts=`), each a header and up to two windows, a fixed
     // pool PER AGENT like the Gemini rows, placed under that agent's own section. Three
     // each is generous: each is a whole second login.
     struct AccountSlot {
-        let header = AppDelegate.agentHeading()
-        let rows = [NSMenuItem(title: "", action: nil, keyEquivalent: ""), NSMenuItem(title: "", action: nil, keyEquivalent: "")]
+        var header = AppDelegate.agentHeading()
+        var rows = [NSMenuItem(title: "", action: nil, keyEquivalent: ""), NSMenuItem(title: "", action: nil, keyEquivalent: "")]
         var items: [NSMenuItem] { [header] + rows }
     }
     let accountPools: [AgentSwitch: [AccountSlot]] = [
@@ -121,8 +123,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
-        statusItem.menu = buildMenu()
-        statusItem.menu?.delegate = self
+        configureOverview()
         NSApp.mainMenu = buildMainMenu()
 
         // Once here, on purpose, before anything is drawn - then only ever off the
@@ -294,31 +295,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return menu
     }
 
-    /// One agent's other accounts into its fixed pool: a header naming the account, then
-    /// a row per window (two at most; a Codex plan may have one). Unused slots hide.
-    func fillAccountSlots(_ slots: [AccountSlot], _ accounts: [UsageAccount], title: String,
-                          summary: inout UsageSummary, ageNote: (Bool, Int?) -> String) {
-        for (i, slot) in slots.enumerated() {
-            guard i < accounts.count else { slot.items.forEach { $0.isHidden = true }; continue }
-            let a = accounts[i]
-            let stale = (a.ageSec ?? 0) > QUOTA_STALE_SEC
-            slot.header.attributedTitle = usageHeading("\(title) \u{00B7} \(a.label)", note: ageNote(stale, a.ageSec))
-            slot.header.isHidden = false
-            let wins = Array(a.windows.prefix(slot.rows.count))
-            for (j, item) in slot.rows.enumerated() {
-                guard j < wins.count else { item.isHidden = true; continue }
-                summary.include("\(title) · \(a.label) · \(windowName(wins[j].min))",
-                                pct: wins[j].pct, reset: wins[j].reset, age: a.ageSec)
-                let (t, tip) = quotaRow(wins[j].min, wins[j].pct, wins[j].reset, stale: stale)
-                item.attributedTitle = t
-                item.toolTip = (a.agent == "claude"
-                    ? "Claude account \"\(a.label)\" (its own CLAUDE_CONFIG_DIR). "
-                    : "Codex account \"\(a.label)\" (not the one signed in to ~/.codex). ") + tip
-                item.isHidden = false
-            }
-        }
-    }
-
     func refresh() {
         // `live` is what the host says this second; `s` is what is DRAWN, which rides out
         // a short silence. Anything that acts on the host reads `live`.
@@ -367,7 +343,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // AppKit asks for the dropdown on open. No need to build attributed
         // rows or format dates on every activation while nobody can see it.
         lastMenuStatus = (s, live.running)
-        if dryRun || menuOpen { renderMenu(s, running: live.running) }
+        if dryRun || menuOpen || overview?.isShown == true { renderMenu(s, running: live.running) }
         // The EDGE into asking, not the state - and stepped on every refresh even
         // when silent, so switching a sound on does not then announce a backlog
         // the watcher never saw. dryRun covers --menu-dump: a diagnostic must
@@ -395,7 +371,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func renderMenu(_ s: HostStatus, running: Bool) {
         // ---- the connection: what, and how ----
         let device = s.device ?? s.selected
-        let summary = renderQuotas(s)
+        let report = UsageReport(s)
+        // The compact menu builds its attributed bars on demand. The overview
+        // renders the same readings directly, without making another set of bars.
+        if overview == nil { renderQuotas(report, showAge: s.usageOnly) }
+        let summary = report.summary
         if let a = hostAction {
             statusLine.attributedTitle = menuTitle([("\u{25CC}  ", F_BODY, .secondaryLabelColor),
                                                     (a.kind.progressTitle, F_BOLD, .labelColor)])
@@ -467,99 +447,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Naming the supervisor matters: with launchd in charge, a stop is permanent
         // until Start, whereas unsupervised the app's own watchdog may bring it back.
         startStop.toolTip = hostSupervisionText()
-    }
-
-    private func renderQuotas(_ s: HostStatus) -> UsageSummary {
-        // ---- usage: a section per service, one line per window ----
-        let cStale = (s.quotaAgeSec ?? 0) > QUOTA_STALE_SEC
-        let xStale = (s.cxAgeSec ?? 0) > QUOTA_STALE_SEC
-        // A header says when its readings are OLD, once for the section, instead of
-        // "· stale 35m" on every row under it.
-        var summary = UsageSummary()
-        let ageNote = { (stale: Bool, age: Int?) -> String in
-            guard stale || s.usageOnly else { return "" }
-            guard let age, age >= 0 else { return "Update time unknown" }
-            if stale { return "Stale · \(humanMinutes(age / 60)) old" }
-            return age < 60 ? "Updated just now" : "Updated \(humanMinutes(age / 60)) ago"
+        if let overview {
+            let normal = hostAction == nil && currentHostActionNote?.failed != true
+                && s.running && !s.catchingUp && !s.modePending
+            updateOverview(overview, report: report, status: s, normal: normal)
         }
-        // "Usage in the menu" (Settings > Agents). An agent switched OFF entirely has
-        // no readings to show - the host stops publishing them - so it needs no test here.
-        let claudeOn = AgentSwitch.claude.inMenu && (s.pct5h != nil || s.pct7d != nil)
-        let codexOn = AgentSwitch.codex.inMenu && (s.cxPct != nil || s.cx2Pct != nil)
-        // Each agent's OTHER accounts the person chose to see in the menu (Settings >
-        // Agents; on by default), in the host's order. With one beside it, the main
-        // account names itself: two sections both headed "Claude" would leave you to guess
-        // which login is which.
-        let extrasIn = { (a: AgentSwitch) in
-            Array(s.accounts.filter { $0.agent == a.rawValue && $0.shown(.menu) }.prefix(MAX_EXTRA_ACCOUNTS)) }
-        let claudeExtras = extrasIn(.claude), codexExtras = extrasIn(.codex)
-        let claudeName = claudeExtras.isEmpty ? "Claude" : "Claude · default"
-        let codexName = codexExtras.isEmpty ? "Codex" : "Codex · signed in"
-        claudeHeader.attributedTitle = usageHeading(claudeName, note: ageNote(cStale, s.quotaAgeSec))
-        codexHeader.attributedTitle = usageHeading(codexName, note: ageNote(xStale, s.cxAgeSec))
-        for (item, win, pct, reset, stale, shown) in [
-            (q5, WINDOW_5H_MIN, s.pct5h, s.reset5h, cStale, claudeOn),
-            (q7, WINDOW_7D_MIN, s.pct7d, s.reset7d, cStale, claudeOn),
-            (cxLine, s.cxWinMin, s.cxPct, s.cxReset, xStale, codexOn),
-            (cx2Line, s.cx2WinMin, s.cx2Pct, s.cx2Reset, xStale, codexOn && s.cx2Pct != nil),
-        ] as [(NSMenuItem, Int?, Int?, Int?, Bool, Bool)] {
-            // A window with no reading keeps its row (a dash) while the service has
-            // another reading - the menu's version of the bar's dash.
-            item.isHidden = !shown
-            if shown {
-                let claude = item === q5 || item === q7
-                let service = claude ? claudeName : codexName
-                summary.include("\(service) · \(windowName(win))", pct: pct, reset: reset, age: claude ? s.quotaAgeSec : s.cxAgeSec)
-                (item.attributedTitle, item.toolTip) = quotaRow(win, pct, reset, stale: stale)
-            }
-        }
-        claudeHeader.isHidden = !claudeOn
-        fillAccountSlots(accountPools[.claude]!, claudeExtras, title: "Claude", summary: &summary, ageNote: ageNote)
-        fillAccountSlots(accountPools[.codex]!, codexExtras, title: "Codex", summary: &summary, ageNote: ageNote)
-        codexHeader.isHidden = !codexOn
-        // Gemini: its own models always, the other vendors' models the app offers
-        // only once they have been used - five rows of 0% would be noise.
-        let gStale = (s.gmAgeSec ?? 0) > QUOTA_STALE_SEC
-        // The general Gemini allowance as "5-hour" / "Weekly", like Claude's; then
-        // the separate ones, named: Argon always (it is Gemini's own), the Claude and
-        // GPT models the app also offers only once used - zeros there are noise.
-        var gRows: [(label: String?, group: String, b: GeminiGroup.Bucket)] = []
-        let primary = GeminiGroup.primary(s.gemini)
-        for g in AgentSwitch.antigravity.inMenu ? s.gemini : [] {
-            let isPrimary = g.name == primary?.name
-            let isOwn = GeminiGroup.isOwn(g)
-            guard isPrimary || isOwn || g.buckets.contains(where: { $0.pct > 0 }) else { continue }
-            // "C/GPT", never "Claude": inside this section a row called "Claude 5h" read
-            // as your own Claude quota. (Review finding.) The general group is "Gemini",
-            // not prefix(5)'s "Gemin" - it is labelled now that Argon can be the primary.
-            // The primary row stays unlabelled ("5-hour"/"Weekly") ONLY when it is the
-            // general group; any other primary names itself, or a bare "Weekly 35%" would
-            // not say it is Argon's week.
-            let n = g.name.lowercased()
-            let name = n.contains("argon") ? "Argon" : (n.contains("claude") ? "C/GPT"
-                       : (n == "gemini models" ? "Gemini" : String(g.name.prefix(6))))
-            let short: String? = isPrimary && n == "gemini models" ? nil : name
-            for b in g.buckets {
-                let w = b.window == "weekly" ? "7d" : b.window
-                gRows.append((short.map { "\($0) \(w)" }, g.name, b))
-            }
-        }
-        geminiHeader.attributedTitle = usageHeading("Antigravity", note: ageNote(gStale, s.gmAgeSec))
-        geminiHeader.isHidden = gRows.isEmpty
-        for (i, item) in geminiRows.enumerated() {
-            guard i < gRows.count else { item.isHidden = true; continue }
-            let r = gRows[i]
-            let win = geminiWindowMinutes(r.b.window)
-            summary.include("Antigravity · \(r.label ?? windowName(win))", pct: r.b.pct, reset: r.b.reset, age: s.gmAgeSec)
-            let (title, tip) = quotaRow(win, r.b.pct, r.b.reset, stale: gStale, name: r.label, fullName: windowName(win))
-            // The tooltip names the GROUP and the WINDOW ("Gemini 4 Argon, weekly"),
-            // never the row's short label.
-            let sentence = "\(r.group), " + tip.prefix(1).lowercased() + tip.dropFirst() + "\nRead from Antigravity: the app while it runs, otherwise the agy CLI."
-            item.attributedTitle = title
-            item.toolTip = sentence
-            item.isHidden = false
-        }
-        return summary
     }
 
     private func renderActivity(_ s: HostStatus) {

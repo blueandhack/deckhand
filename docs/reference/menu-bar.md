@@ -981,3 +981,21 @@ partial log lines and stale ticks. The menu now tries 4 KiB before the 32 KiB fa
 Usage Only. A tick with a host timestamp older than 15 seconds enters the existing bounded
 hold even if the heartbeat is fresh. A temporarily missing Antigravity reading can reserve
 a column of dashes during recovery. No old percentage is copied into that column.
+
+## Usage overview (2026-12-31)
+
+A primary click on the status item opens a transient AppKit popover containing
+`Menu/Overview.swift`. Right-click and Control-click use the original NSMenu. Both read
+`Menu/UsageReport.swift` for visible accounts, window ordering, provider limits and the
+freshest eligible set for the headline. The status item still reports percent used.
+The overview stores its own choices in `overview.remaining` and `overview.clock`.
+The pace marker reverses with the bar. Stale rows lose their marker and reset time.
+
+The overview uses the existing three-second refresh while visible. Closing it drops the
+hosting controller. Long lists scroll within the screen height. `Menu/Harbor.swift` draws
+the day and night artwork for the overview and General pane. There is no animation timer.
+
+To render synthetic readings into an existing directory, run the executable with
+`--overview-preview <dir> -overview.remaining YES -overview.clock NO`. Add `--dark`
+and invert the two booleans for the alternate view. The fixtures cover single and
+multiple logins, sessions, stale readings, an empty list and a stopped host.

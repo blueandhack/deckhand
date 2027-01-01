@@ -7,16 +7,24 @@
 ## Check usage without a board
 
 In builds with the mode picker, choose **Usage Only** in setup or **Settings › General**.
-Click the boat in the menu bar. The first two lines show the limit with the least remaining
-percentage among your visible, recent readings, plus the countdown and local reset time.
-The numbers beside the boat and the bars below the summary show **percent used**.
-Hover over a row to see the remaining percentage and how your usage compares with time elapsed.
+Click the boat to see which visible limit has the least allowance left and when it resets.
+Choose **Left** or **Used** to switch the headline, percentages and bars together.
+The small vertical mark shows how much of the window is left or has elapsed.
+Click **Resets in** to switch between a countdown and the local reset time.
+Deckhand remembers both choices. The menu bar always shows percent used.
 
-![Usage Only preview in light and dark appearances with sample readings](../menu-usage-only.png)
+<p>
+  <img src="../overview-light.png" width="360" alt="Sample usage overview showing capacity left and countdowns">
+  <img src="../overview-dark.png" width="360" alt="Sample multi-account overview showing usage and local reset times in dark mode">
+</p>
 
-Click an agent heading to choose which agents and accounts appear. If the menu is empty,
-click **Choose Agents and Accounts…** and check that you're signed in to your tools.
-Readings more than 15 minutes old are marked stale and excluded from the summary.
+Click **Manage accounts** or any agent heading to choose what appears. If the list is empty,
+check your sign-in and the **Overview** checkbox for each account. Readings more than
+15 minutes old are marked stale and excluded from the headline. Hover over a row for details.
+
+Right-click or Control-click the boat for the [compact menu](../menu-usage-only.png).
+It shows percent used and keeps the original keyboard navigation. The gear opens Settings.
+Use **…** for host controls, pairing in display mode, updates in the released app and Quit.
 
 **Usage Only** works without hooks. It leaves existing hooks installed, hides session alerts
 and dictation, and skips USB, Bluetooth, session collection and Claude transcript token counts.
@@ -36,7 +44,7 @@ Choose the folder for an existing sign-in. Hidden folders are visible in the pic
 
 Give it a short name like **Work**. Deckhand uses that name in the menu and its local log.
 The account row shows whether a login needs attention. Once a reading arrives, choose
-**Beside the icon** or **In the menu** independently. Up to three extra accounts per
+**Menu bar** and **Overview** independently. The latter also controls the compact menu. Up to three extra accounts per
 provider fit in each place. Use the **…** menu to rename an account or unlink its folder.
 Unlinking leaves your login intact. Standard folders and recent Codex activity may still
 appear through automatic discovery. Uncheck both boxes to hide those readings.
@@ -88,6 +96,8 @@ in **Security of the remote**); with `DECKHAND_MAC_EMOJI` or `DECKHAND_MAC_TAG` 
 the name and icon are dimmed and the pane says why, since a click could not move
 that choice. Controls that act through the host (answering, forgetting, the
 Bluetooth choice, the name) dim while it is stopped.
+
+In display mode, the compact menu can look like this.
 
 ```
 ●  Syncing with Deckhand-C114

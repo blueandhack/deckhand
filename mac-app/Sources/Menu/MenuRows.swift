@@ -134,14 +134,19 @@ func quotaRow(_ windowMin: Int?, _ pct: Int?, _ reset: Int?, stale: Bool, name n
         left.append((text, F_MONO, role == .fill ? colour : role == .track ? trackColour : .secondaryLabelColor))
     }
     let right = reset.map { $0 <= 0 ? "reset due" : "resets in \(humanMinutes($0))" } ?? "reset unknown"
-    var tip = "\(fullName ?? name) · \(pct)% used, \(max(0, 100 - pct))% left"
+    let tip = quotaDescription(name: fullName ?? name, pct: pct, reset: reset, pace: pace, stale: stale)
+    return (menuColumns(left, [(right, F_SMALL, .secondaryLabelColor)]), tip)
+}
+
+func quotaDescription(name: String, pct: Int, reset: Int?, pace: Int?, stale: Bool) -> String {
+    var tip = "\(name) · \(pct)% used, \(max(0, 100 - pct))% left"
     if stale { tip += " - this reading is not current, so there is no pace" }
     else if pace != nil { tip += ". " + paceNote(pct: pct, pace: pace).prefix(1).uppercased() + paceNote(pct: pct, pace: pace).dropFirst() }
-    if let r = reset {
+    if !stale, let r = reset {
         tip += r <= 0 ? ".\nReset due now." : ".\nResets in \(humanMinutes(r)) at \(resetClock(r))."
     }
     if pct >= 95 && !stale { tip += "\nAt or near the limit." }
-    return (menuColumns(left, [(right, F_SMALL, .secondaryLabelColor)]), tip)
+    return tip
 }
 
 /// How long ago, from the host's seconds-since-local-midnight `actSec`. Sessions
@@ -176,12 +181,7 @@ func sessionAgentTag(_ agent: String) -> String {
     }
 }
 
-/// One session: status glyph, agent tag and project on the left, the state and how
-/// long it has been in it on the right, and what it is about on a second line. Shape and word, never colour alone: ■ needs you, ○
-/// waiting, ● working - the device's three states, in the host's urgency order.
-func sessionTitle(_ r: SessionRow) -> NSAttributedString {
-    let asking = r.status == "asking"
-    let glyph = asking ? "\u{25A0}" : (r.status == "waiting" ? "\u{25CB}" : "\u{25CF}")
+func sessionState(_ r: SessionRow) -> String {
     let age = sessionAge(r.actSec)
     let state: String
     switch r.status {
@@ -189,6 +189,16 @@ func sessionTitle(_ r: SessionRow) -> NSAttributedString {
     case "waiting": state = "waiting" + (age.map { " \u{00B7} \($0)" } ?? "")
     default: state = r.status
     }
+    return state
+}
+
+/// One session: status glyph, agent tag and project on the left, the state and how
+/// long it has been in it on the right, and what it is about on a second line. Shape and word, never colour alone: ■ needs you, ○
+/// waiting, ● working - the device's three states, in the host's urgency order.
+func sessionTitle(_ r: SessionRow) -> NSAttributedString {
+    let asking = r.status == "asking"
+    let glyph = asking ? "\u{25A0}" : (r.status == "waiting" ? "\u{25CB}" : "\u{25CF}")
+    let state = sessionState(r)
     let out = NSMutableAttributedString(attributedString: menuColumns([
         ("\(glyph)  ", F_BODY, asking ? .systemOrange : .secondaryLabelColor),
         (sessionAgentTag(r.agent), F_MONO, .secondaryLabelColor),

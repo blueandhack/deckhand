@@ -163,14 +163,11 @@ struct AccountFolders: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                     .help(folder.dir)
                 if let account, enabled, status?.state != "duplicate" {
-                    HStack {
-                        ForEach([AccountPlace.bar, .menu], id: \.rawValue) { place in
-                            Toggle(place == .bar ? "Beside the icon" : "In the menu",
-                                   isOn: Binding(get: { m.accountPrefs[account.prefKey(place)] ?? account.shown(place) },
-                                                 set: { m.app?.setAccountShown(account, place, $0) }))
-                                .toggleStyle(.checkbox)
-                        }
-                    }
+                    AccountVisibility(name: folder.label,
+                        bar: Binding(get: { m.accountPrefs[account.prefKey(.bar)] ?? account.shown(.bar) },
+                                     set: { m.app?.setAccountShown(account, .bar, $0) }),
+                        menu: Binding(get: { m.accountPrefs[account.prefKey(.menu)] ?? account.shown(.menu) },
+                                      set: { m.app?.setAccountShown(account, .menu, $0) }))
                 }
             }
         }
@@ -178,7 +175,7 @@ struct AccountFolders: View {
             Text(error).foregroundStyle(.secondary)
         } else {
             Button { m.editFolder(for: agent) } label: { Label("Add \(agent.title) Account…", systemImage: "plus") }
-                .disabled(!enabled)
+                .buttonStyle(.link).disabled(!enabled)
         }
     }
 }

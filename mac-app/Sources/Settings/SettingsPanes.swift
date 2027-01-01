@@ -41,28 +41,32 @@ struct GeneralPane: View {
     var body: some View {
         Form {
             Section {
-                HStack(alignment: .center, spacing: 12) {
-                    if m.action != nil {
-                        ProgressView().controlSize(.small).frame(width: 10, height: 10)
-                    } else {
-                        Circle().fill(m.actionNote?.failed == true ? Color.orange : statusColor).frame(width: 10, height: 10)
+                HarborScene(width: SETTINGS_W - 64, height: 112)
+                    .overlay(alignment: .leading) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 7) {
+                                if m.action != nil {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Circle().fill(m.actionNote?.failed == true ? Color.orange : statusColor)
+                                        .frame(width: 9, height: 9)
+                                }
+                                Text(statusTitle).font(.system(size: 17, weight: .bold, design: .rounded))
+                                    .lineLimit(1).help(statusTitle)
+                            }
+                            Text(m.actionNote?.failed == true ? baseDetail : statusDetail).font(.callout).lineLimit(2).help(statusDetail)
+                            HStack {
+                                Button(m.s.running ? "Stop" : "Start Deckhand") { m.app?.toggleHost() }
+                                if m.s.running { Button("Restart") { m.app?.restartHost() } }
+                            }.disabled(m.action != nil)
+                        }
+                        .foregroundStyle(Color(nsColor: Harbor.text))
+                        .frame(width: 284, alignment: .leading).padding(.leading, 16)
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(statusTitle).font(.headline)
-                        Text(statusDetail).font(.callout)
-                            .foregroundStyle(m.actionNote?.failed == true ? Color.orange : Color.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Group {
-                        if m.s.running { Button("Restart") { m.app?.restartHost() } }
-                        Button(m.s.running ? "Stop" : "Start") { m.app?.toggleHost() }
-                    }
-                    .disabled(m.action != nil)
+                    .listRowBackground(Color.clear)
+                if let note = m.actionNote, note.failed {
+                    Text(note.text).foregroundStyle(Color(nsColor: Harbor.red)).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.vertical, 2)
-            } header: {
-                Text("Deckhand")
             } footer: {
                 HStack {
                     Text(m.app?.hostSupervisionText() ?? "")
@@ -73,17 +77,43 @@ struct GeneralPane: View {
             }
 
             Section {
-                Picker("Mode", selection: Binding(get: { m.s.mode }, set: { mode in
-                    modeError = m.app?.setMode(mode)
-                })) {
-                    ForEach(DisplayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
-                }
-                .labelsHidden().pickerStyle(.segmented).disabled(m.action != nil)
+                HStack(spacing: 8) {
+                    ForEach(DisplayMode.allCases, id: \.self) { mode in
+                        let chosen = mode == m.s.mode
+                        Button {
+                            guard !chosen else { return }
+                            modeError = m.app?.setMode(mode)
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: mode == .usage ? "chart.bar.fill" :
+                                      mode == .sessions ? "rectangle.stack" : "display")
+                                    .font(.system(size: 18)).frame(height: 22)
+                                Text(mode.rawValue).fontWeight(.medium)
+                            }
+                            .foregroundStyle(chosen ? Color(nsColor: Harbor.blue) : .primary)
+                            .frame(maxWidth: .infinity, minHeight: 66)
+                            .background(RoundedRectangle(cornerRadius: 10)
+                                .fill(chosen ? Color(nsColor: Harbor.sea).opacity(0.11) : .clear))
+                            .overlay(RoundedRectangle(cornerRadius: 10)
+                                .stroke(chosen ? Color(nsColor: Harbor.sea) : Color.secondary.opacity(0.22),
+                                        lineWidth: chosen ? 1.5 : 1))
+                            .overlay(alignment: .topTrailing) {
+                                if chosen {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color(nsColor: Harbor.blue)).padding(6)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(OverviewButton()).help(mode.detail)
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
+                    }
+                }.disabled(m.action != nil)
                 Text(m.s.mode.detail).fixedSize(horizontal: false, vertical: true)
                 if let modeError {
                     Text("Could not save the mode. \(modeError)").foregroundStyle(.orange)
                 }
-                Button("Choose agents and accounts…") { m.app?.showSettings(pane: .agents) }
+                Button { m.app?.showSettings(pane: .agents) } label: { Label("Manage accounts", systemImage: "person.2") }
                     .buttonStyle(.link)
                 if isBundled && !m.s.usageOnly && m.hooks == .notInstalled && m.agentsOn[.claude] != false {
                     Button("Set up Claude Code sessions…") { m.app?.showSettings(pane: .claude) }
@@ -234,7 +264,7 @@ struct AgentsPane: View {
         if m.s.usageOnly {
             switch a {
             case .claude: return "Check the 5-hour and weekly limits for your Claude accounts."
-            case .codex: return "Read limits from the Codex CLI and recent local usage records without spending a model turn."
+            case .codex: return "Read CLI and local usage records without spending a model turn."
             case .antigravity: return "Check limits through the Antigravity app or the agy CLI."
             }
         }
@@ -246,18 +276,18 @@ struct AgentsPane: View {
     }
     func usageDetail(_ a: AgentSwitch) -> String {
         switch a {
-        case .claude: return "5-hour figure on top, 7-day below. \u{25B2} means you are using it faster than the clock."
-        case .codex: return "Only on a Mac where Codex reports a quota."
-        case .antigravity: return "AG: Antigravity's most-used Gemini limit."
+        case .claude: return "5-hour above weekly. \u{25B2} means ahead of pace."
+        case .codex: return "Visible when Codex reports a limit."
+        case .antigravity: return "AG shows the most-used Gemini limit."
         }
     }
 
     /// What each agent's MAIN account is called once another one is listed beside it.
     func mainName(_ a: AgentSwitch) -> String {
         switch a {
-        case .claude: return "default (~/.claude)"
-        case .codex: return "signed in (~/.codex)"
-        case .antigravity: return "Antigravity"
+        case .claude: return "Default · ~/.claude"
+        case .codex: return "Signed in · ~/.codex"
+        case .antigravity: return "Signed in"
         }
     }
     func accountDetail(_ x: UsageAccount) -> String {
@@ -273,21 +303,20 @@ struct AgentsPane: View {
                 let on = m.agentsOn[a] ?? true
                 let others = m.s.accounts.filter { $0.agent == a.rawValue }
                 Section {
-                    DescribedToggle(title: "On", detail: detail(a),
-                                    isOn: Binding(get: { on }, set: { m.app?.setAgent(a, on: $0) }))
-                    if others.isEmpty {
-                        DescribedToggle(title: "Usage beside the icon", detail: usageDetail(a),
-                                        isOn: Binding(get: { m.prefs[a.barPref] ?? a.barPref.on },
-                                                      set: { m.app?.setBarPref(a.barPref, $0) }))
-                            .disabled(!on)
-                        DescribedToggle(title: "Usage in the menu", detail: "Its rows in the menu that drops down from the icon.",
-                                        isOn: Binding(get: { m.agentsInMenu[a] ?? true },
-                                                      set: { m.app?.setAgentInMenu(a, $0) }))
-                            .disabled(!on)
-                    } else {
-                        // More than one account: a row each, the main one first. Its two
-                        // boxes ARE the switches above (the same stored choices), so
-                        // nothing chosen before another account appeared changes.
+                    Toggle(isOn: Binding(get: { on }, set: { m.app?.setAgent(a, on: $0) })) {
+                        HStack(spacing: 10) {
+                            Image(systemName: a.glyph)
+                                .font(.system(size: 18)).foregroundStyle(Color(nsColor: a.tint))
+                                .frame(width: 32, height: 32)
+                                .background(Color(nsColor: a.tint).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(a.title).font(.headline)
+                                Text(detail(a)).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }.toggleStyle(.switch)
+                    Group {
                         AccountRow(name: mainName(a), detail: usageDetail(a),
                                    bar: Binding(get: { m.prefs[a.barPref] ?? a.barPref.on },
                                                 set: { m.app?.setBarPref(a.barPref, $0) }),
@@ -306,20 +335,18 @@ struct AgentsPane: View {
                         }
                     }
                     if a != .antigravity { AccountFolders(m: m, agent: a, enabled: on) }
-                } header: {
-                    Text(a.title)
                 } footer: {
                     if !on {
-                        Text("Off: Deckhand does not read \(a.title) at all, and shows nothing of it in the menu bar, the menu or on the display.")
+                        Text("Tracking is off. Deckhand skips \(a.title) and hides it everywhere.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if a != .antigravity {
-                        Text("Link a signed-in \(a == .claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME") folder to see its limits on this Mac. Unlinking keeps your login and automatic discovery."
+                        Text("Choose a signed-in \(a == .claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME") folder. Unlinking keeps your login and automatic discovery."
                              + (others.count > MAX_EXTRA_ACCOUNTS ? " At most \(MAX_EXTRA_ACCOUNTS) other accounts fit in the menu and beside the icon." : ""))
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if a == .antigravity {
-                        Text("Antigravity's usage is the account its app or the agy CLI is signed in to. Deckhand cannot tell a second Antigravity account apart, so there is none to pick.")
+                        Text("Antigravity reports one account through its app or the agy CLI.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -330,8 +357,7 @@ struct AgentsPane: View {
     }
 }
 
-/// One account of an agent with more than one: its name and what it is, then where its
-/// usage shows - beside the icon, in the menu.
+/// Keep the same visibility choices when a second login appears.
 struct AccountRow: View {
     let name: String
     let detail: String
@@ -345,8 +371,22 @@ struct AccountRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Toggle("Beside the icon", isOn: bar).toggleStyle(.checkbox)
-            Toggle("In the menu", isOn: menu).toggleStyle(.checkbox)
+            AccountVisibility(name: name, bar: bar, menu: menu)
+        }
+    }
+}
+
+struct AccountVisibility: View {
+    let name: String
+    let bar: Binding<Bool>
+    let menu: Binding<Bool>
+    var body: some View {
+        HStack(spacing: 14) {
+            Toggle("Menu bar", isOn: bar).toggleStyle(.checkbox)
+                .accessibilityLabel("Show \(name) beside the boat")
+            Toggle("Overview", isOn: menu).toggleStyle(.checkbox)
+                .accessibilityLabel("Show \(name) in the overview and compact menu")
+                .help("Show in the overview and compact menu")
         }
     }
 }

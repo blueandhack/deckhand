@@ -522,3 +522,61 @@ func modeGeneralPreview() {
     }
     exit(0)
 }
+
+/// Sample readings only. Exercise the same content controller as the live popover.
+func modeOverviewPreview() {
+    guard let i = CommandLine.arguments.firstIndex(of: "--overview-preview"),
+          CommandLine.arguments.count > i + 1 else { return }
+    let dir = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+    let dark = CommandLine.arguments.contains("--dark")
+    NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    delegate.dryRun = true
+    delegate.compactMenu = delegate.buildMenu()
+    let prefs = UserDefaults.standard
+    let samples = ["menuShow.claude": true, "menuShow.codex": true, "menuShow.antigravity": true,
+                   "acctMenu.codex.deadbeef": true]
+    let args = prefs.volatileDomain(forName: UserDefaults.argumentDomain)
+    prefs.setVolatileDomain(args.merging(samples) { _, new in new }, forName: UserDefaults.argumentDomain)
+    var s = HostStatus()
+    s.running = true
+    s.hasTick = true
+    s.mode = .usage
+    s.hostMode = .usage
+    s.pct5h = 36; s.reset5h = 173; s.pct7d = 51; s.reset7d = 3490; s.quotaAgeSec = 16
+    s.cxPct = 83; s.cxReset = 84; s.cxWinMin = 300; s.cxAgeSec = 122
+    s.cx2Pct = 23; s.cx2Reset = 6450; s.cx2WinMin = 10080
+    s.gemini = parseGeminiQuota("Gemini_Models|5h:25:187|weekly:62:3170")
+    s.gmAgeSec = 82
+    for name in ["usage", "accounts", "sessions", "stale", "empty", "stopped"] {
+        switch name {
+        case "accounts":
+            s.accounts = parseUsageAccounts("codex/deadbeef/Work|300:42:110|10080:15:3084|age:8")
+        case "sessions":
+            s.mode = .sessions; s.hostMode = .sessions
+            s.sessions = [SessionRow(id: "1", name: "Deckhand", status: "asking", path: "/tmp", title: "Check the build")]
+        case "stale":
+            s.mode = .usage; s.hostMode = .usage
+            s.accounts = []; s.gemini = []; s.cxAgeSec = 1800; s.quotaAgeSec = 960
+        case "empty":
+            s = HostStatus(); s.running = true; s.hasTick = true; s.mode = .usage; s.hostMode = .usage
+        case "stopped": s.running = false
+        default: break
+        }
+        let panel = NSPopover()
+        delegate.overview = panel
+        delegate.renderMenu(s, running: s.running)
+        guard let host = panel.contentViewController?.view else { exit(1) }
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: panel.contentSize),
+                           styleMask: [.borderless], backing: .buffered, defer: false)
+        win.appearance = NSApp.appearance
+        win.contentView = host
+        host.layoutSubtreeIfNeeded()
+        win.display()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(1) }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let out = dir.appendingPathComponent("overview-\(name)\(dark ? "-dark" : "").png")
+        guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
+        do { try png.write(to: out) } catch { print(error); exit(1) }
+    }
+    exit(0)
+}

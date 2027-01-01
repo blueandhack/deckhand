@@ -639,6 +639,21 @@ func modePaceCheck() {
             eq(width(BarCell(pct: 9)), width(BarCell(pct: 100, ahead: true)), "quota changes cannot resize the column")
         }
 
+        do {
+            let row = UsageReport.Row(window: UsageWindow(min: 300, pct: 83, reset: 84))
+            eq(row.value(remaining: true), 17, "overview shows remaining capacity")
+            eq(row.value(remaining: false), 83, "used is the original reading")
+            eq(row.marker(remaining: true), 28, "remaining pace measures time left")
+            eq(row.marker(remaining: false), 72, "used pace measures time elapsed")
+            eq(row.resetText(clock: false), "1h 24m", "overview countdown")
+            let missing = UsageReport.Row(window: UsageWindow(min: 300, pct: nil, reset: nil))
+            eq(missing.value(remaining: true), nil, "a missing reading is never 100% left")
+            eq(missing.marker(remaining: true), nil, "no pace for missing readings")
+            eq(missing.resetText(clock: true), "—", "do not invent a reset time")
+            let due = UsageReport.Row(window: UsageWindow(min: 300, pct: 100, reset: 0))
+            eq(due.resetText(clock: true), "Due now", "an elapsed reset stays explicit in clock mode")
+        }
+
         // A SHORT SILENCE DOES NOT MOVE THE BAR (StatusHold).
         do {
             var up = HostStatus(); up.running = true; up.hasTick = true; up.pid = 1
