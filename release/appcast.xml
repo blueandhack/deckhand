@@ -3,26 +3,23 @@
     <channel>
         <title>Deckhand</title>
         <item>
-            <title>0.1.15</title>
+            <title>0.1.16</title>
             <description><![CDATA[
-<p><strong>Deckhand 0.1.15 alpha</strong> adds a usage-only view and lets you track several Codex and Claude Code accounts from the menu bar.</p>
+<p><strong>Deckhand 0.1.16 alpha</strong> puts the account closest to its limit and its reset time at the top of a redesigned Mac overview.</p>
 <h4>What's new</h4>
-<ul><li><strong>Usage Only.</strong> Choose this mode during setup or in <strong>Settings › General</strong>. Click the boat to see which limit is closest, when it resets and how recently it was checked. This mode skips the session list, alerts, Claude transcript scans, USB and Bluetooth. It never starts a paid Codex turn.</li><li><strong>Multiple accounts.</strong> In <strong>Settings › Agents</strong>, add a signed-in Codex or Claude Code folder. Name each account and choose whether its readings appear beside the boat, in the menu or both. Linking a folder leaves your active login unchanged.</li><li><strong>A steadier menu bar.</strong> Percentage changes and pace arrows keep their space. Deckhand ignores partial updates and detects stalled readings even when the background host is running.</li><li><strong>Less background work.</strong> Usage Only checks recent Codex history once a minute. The host skips loading display drivers in both software-only modes. The app also ships fewer build files.</li></ul>
+<ul><li><strong>Click the boat</strong> to see recent readings for all your visible accounts. The illustration follows your Mac’s light or dark appearance. Right-click or Control-click for the compact menu.</li><li><strong>Choose Used or Left</strong> to switch the percentages and bars together. The mark on each bar shows time elapsed or time left. Click <strong>Resets in</strong> to see local reset times. Deckhand remembers both choices.</li><li><strong>Spot old readings.</strong> Each account shows when it was checked. Readings older than 15 minutes are excluded from the headline and lose their pace marker and countdown in the overview.</li><li><strong>Manage accounts</strong> from the overview or any provider heading. In <strong>Settings › Agents</strong>, choose which accounts appear in the menu bar and which appear in the overview and compact menu.</li><li><strong>Settings › General</strong> shows the running status and the three operating modes together.</li></ul>
 <h4>Install or update</h4>
-<p>Existing users can choose <strong>Check for Updates…</strong> in the Deckhand menu. For a new installation, open <code>Deckhand-0.1.15.dmg</code>, drag <strong>Deckhand</strong> into <strong>Applications</strong> and open it there. Requires Apple Silicon and macOS 14 or later. No firmware update is needed.</p>
-<p>Usage Only works without hooks. Switching modes leaves existing hooks installed. Choose <strong>Usage &amp; Sessions</strong> to keep session alerts or <strong>Deckhand Display</strong> to use hardware.</p>
-<h4>Account support</h4>
-<p>Choose a trusted <code>CODEX_HOME</code> folder containing <code>auth.json</code> or a <code>CLAUDE_CONFIG_DIR</code> folder with its own Claude Code Keychain login. Linked Codex accounts use the CLI at <code>~/.local/bin/codex</code> for free usage checks. Up to three extra accounts per provider fit in each menu location. Extra accounts appear only on the Mac. Antigravity supports one login.</p>
-<p>The multi-account checks used simulated logins. Testing with several real logins, a clean first installation and physical displays is still pending.</p>
-<p><a href="https://github.com/blueandhack/deckhand/issues">Report an issue</a></p>
+<p>Choose <strong>Check for Updates…</strong> in the Deckhand menu. For a new installation, open <code>Deckhand-0.1.16.dmg</code>, drag <strong>Deckhand</strong> into <strong>Applications</strong> and open it there. Requires Apple Silicon and macOS 14 or later. No firmware update is needed.</p>
+<p>The overview was tested on a Mac in Usage Only mode. Multi-account previews used sample readings. A clean installation, several simultaneous live logins and physical displays were not tested for this version.</p>
+<p><a href="https://github.com/blueandhack/deckhand/blob/v0.1.16/docs/guide/menu-bar.md">See the overview and account controls</a> · <a href="https://github.com/blueandhack/deckhand/issues">Report an issue</a></p>
 ]]></description>
-            <pubDate>Thu, 31 Dec 2026 11:51:46 -0800</pubDate>
+            <pubDate>Thu, 31 Dec 2026 21:34:24 -0800</pubDate>
             <link>https://github.com/blueandhack/deckhand</link>
-            <sparkle:version>785</sparkle:version>
-            <sparkle:shortVersionString>0.1.15</sparkle:shortVersionString>
+            <sparkle:version>788</sparkle:version>
+            <sparkle:shortVersionString>0.1.16</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.15/Deckhand-0.1.15.dmg" length="32913079" type="application/octet-stream" sparkle:edSignature="2WPVVcL/jHDqZGo9ZDJv2M0C/Z7vCb4sey6XYmmTnKGuOG/J0R35ob5Fyzo4JEXMTZWi7G/Er5xUv9xEzRgbAg=="/>
+            <enclosure url="https://github.com/blueandhack/deckhand/releases/download/v0.1.16/Deckhand-0.1.16.dmg" length="33004613" type="application/octet-stream" sparkle:edSignature="Eqa0YU430USywmCc+K52F2kpru7RRuOJy2IyKQAwRjyJywrNcZ4tyZ9xWa40ZppcQ8u9KJpo8kntnCZNmMWWBQ=="/>
         </item>
     </channel>
 </rss>
